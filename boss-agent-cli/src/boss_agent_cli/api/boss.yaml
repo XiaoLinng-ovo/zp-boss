@@ -1,0 +1,385 @@
+base_url: "https://www.zhipin.com"
+
+web_pages:
+  geek_base: "/web/geek"
+  geek_job: "/web/geek/jobs"
+  geek_recommend: "/web/geek/recommend"
+  geek_chat: "/web/geek/chat"
+  geek_resume: "/web/geek/resume"
+
+default_headers:
+  # 以下取值来自 2026-10-29 在本机 Chrome 156 真实页面上的抓包
+  # （scripts/capture_request_identity.py）。UA 与 sec-ch-ua 的版本号必须一致，
+  # Accept-Language 也不能比真实页面多出语言项。
+  User-Agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+  sec-ch-ua: '"Not:A-Brand";v="8", "Chromium";v="156", "Google Chrome";v="156"'
+  sec-ch-ua-mobile: "?0"
+  sec-ch-ua-platform: '"macOS"'
+  Sec-Fetch-Dest: "empty"
+  Sec-Fetch-Mode: "cors"
+  Sec-Fetch-Site: "same-origin"
+  Accept: "application/json, text/plain, */*"
+  # 真机发的是这四项；brotli / zstandard 已在必装依赖里，声明即能解码。
+  Accept-Encoding: "gzip, deflate, br, zstd"
+  # HTTP/2 流优先级；真机 147 条业务请求里 143 条带它，取值固定。
+  priority: "u=1, i"
+  Accept-Language: "zh-CN,zh;q=0.9"
+  X-Requested-With: "XMLHttpRequest"
+
+response_codes:
+  success: 0
+  ip_restricted: 31
+  account_restricted: 32
+  stoken_expired: 37
+  rate_limited: 9
+  account_risk: 36
+
+endpoints:
+  search:
+    # 真机是 POST + 表单体（2026-10-29 抓包）；GET 同样可用，但这里以真机为准。
+    method: POST
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpgeek/search/joblist.json"
+    referer: "/web/geek/jobs"
+  recommend:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpgeek/pc/recommend/job/list.json"
+    referer: "/web/geek/recommend"
+  detail:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpgeek/job/detail.json"
+    referer: "/web/geek/jobs"
+  greet:
+    method: POST
+    effect: write
+    replay_safe: false
+    path: "/wapi/zpgeek/friend/add.json"
+    referer: "/web/geek/chat"
+  job_card:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpgeek/job/card.json"
+    referer: "/web/geek/jobs"
+  user_info:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpuser/wap/getUserInfo.json"
+    referer: "/"
+  resume_baseinfo:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpgeek/resume/baseinfo/query.json"
+    referer: "/web/geek/resume"
+  resume_expect:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpgeek/resume/expect/query.json"
+    referer: "/web/geek/resume"
+  deliver_list:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zprelation/resume/geekDeliverList"
+    referer: "/web/geek/chat"
+  friend_list:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zprelation/friend/getGeekFriendList.json"
+    referer: "/web/geek/chat"
+  interview_data:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpinterview/geek/interview/data.json"
+    referer: "/web/geek/jobs"
+  job_history:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpgeek/history/joblist.json"
+    referer: "/web/geek/jobs"
+  chat_history:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpchat/geek/historyMsg"
+    referer: "/web/geek/chat"
+  friend_label_add:
+    method: GET
+    effect: write
+    replay_safe: false
+    path: "/wapi/zprelation/friend/label/addMark"
+    referer: "/web/geek/chat"
+  friend_label_delete:
+    method: GET
+    effect: write
+    replay_safe: false
+    path: "/wapi/zprelation/friend/label/deleteMark"
+    referer: "/web/geek/chat"
+  exchange_request:
+    method: POST
+    effect: write
+    replay_safe: false
+    path: "/wapi/zpchat/exchange/request"
+    referer: "/web/geek/chat"
+  resume_status:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zpgeek/resume/status.json"
+    referer: "/web/geek/resume"
+  geek_get_job:
+    method: GET
+    effect: read
+    replay_safe: true
+    path: "/wapi/zprelation/interaction/geekGetJob"
+    referer: "/web/geek/chat"
+  qr_randkey:
+    method: GET
+    effect: write
+    replay_safe: false
+    path: "/wapi/zppassport/captcha/randkey"
+    referer: "/web/user/"
+  qr_getqrcode:
+    method: GET
+    effect: write
+    replay_safe: false
+    path: "/wapi/zpweixin/qrcode/getqrcode"
+    referer: "/web/user/"
+  qr_scan:
+    method: GET
+    effect: unknown
+    replay_safe: false
+    path: "/wapi/zppassport/qrcode/scan"
+    referer: "/web/user/"
+  qr_scanlogin:
+    method: GET
+    effect: write
+    replay_safe: false
+    path: "/wapi/zppassport/qrcode/scanLogin"
+    referer: "/web/user/"
+  qr_dispatcher:
+    method: GET
+    effect: write
+    replay_safe: false
+    path: "/wapi/zppassport/qrcode/dispatcher"
+    referer: "/web/user/"
+
+lookups:
+  city:
+    北京: "101010100"
+    上海: "101020100"
+    广州: "101280100"
+    深圳: "101280600"
+    杭州: "101210100"
+    成都: "101270100"
+    南京: "101190100"
+    武汉: "101200100"
+    西安: "101110100"
+    苏州: "101190400"
+    长沙: "101250100"
+    郑州: "101180100"
+    重庆: "101040100"
+    天津: "101030100"
+    合肥: "101220100"
+    厦门: "101230200"
+    济南: "101120100"
+    青岛: "101120200"
+    大连: "101070200"
+    宁波: "101210400"
+    福州: "101230100"
+    东莞: "101281600"
+    珠海: "101280700"
+    佛山: "101280800"
+    昆明: "101290100"
+    贵阳: "101260100"
+    太原: "101100100"
+    南昌: "101240100"
+    南宁: "101300100"
+    石家庄: "101090100"
+    哈尔滨: "101050100"
+    长春: "101060100"
+    沈阳: "101070100"
+    海口: "101310100"
+    兰州: "101160100"
+    乌鲁木齐: "101130100"
+    无锡: "101190200"
+    常州: "101191100"
+    温州: "101210700"
+    惠州: "101280300"
+    嘉兴: "101210300"
+    徐州: "101190800"
+    香港: "101320100"
+    # 全国是平台的不限城市码，不是具体城市：本地预筛与匹配评分都按「没有城市条件」处理
+    全国: "100010000"
+
+  salary:
+    # 与 zhipin.com/web/geek/jobs 的 salary= 参数一致（筛选器 ka="sel-job-rec-salary-40x"）：
+    # 402–407 依次是 3K以下、3-5K、5-10K、10-20K、20-50K、50K以上，401 不是网页档位
+    3K以下: "402"
+    3-5K: "403"
+    5-10K: "404"
+    10-20K: "405"
+    20-50K: "406"
+    50K以上: "407"
+    # 网页没有 10-15K 档；保留旧标签兼容已保存的预设，按包含它的 10-20K 档请求，
+    # 本地预筛再按 10K 下限过滤
+    10-15K: "405"
+
+  experience:
+    # 与 zhipin.com/web/geek/jobs 的 experience= 参数一致：101 是「经验不限」，
+    # 102 应届生、108 在校生，103–107 依次是 1 年以内到 10 年以上
+    经验不限: "101"
+    应届: "102"
+    在校生: "108"
+    1年以内: "103"
+    1-3年: "104"
+    3-5年: "105"
+    5-10年: "106"
+    10年以上: "107"
+
+  education:
+    # degree= 参数：初中及以下 209、中专/中技 208、高中 206，大专到博士 202–205
+    初中及以下: "209"
+    中专/中技: "208"
+    高中: "206"
+    大专: "202"
+    本科: "203"
+    硕士: "204"
+    博士: "205"
+
+  scale:
+    0-20人: "301"
+    20-99人: "302"
+    100-499人: "303"
+    500-999人: "304"
+    1000-9999人: "305"
+    10000人以上: "306"
+
+  industry:
+    # 平台行业码：职位数据里 industry（码）与 brandIndustry（名称）成对出现的取值，
+    # 搜索参数 industry= 接受同一套码。下列条目取自公开爬虫项目 ThisZhouS/jobwork
+    # 从真实职位列表整理、并用 industry= 在线探测过的结果；未收录的行业可直接传数字码或用 --url。
+    不限: "0"
+    电子商务: "100001"
+    游戏: "100002"
+    社交网络与媒体: "100003"
+    广告营销: "100004"
+    大数据: "100005"
+    医疗健康: "100006"
+    生活服务(O2O): "100007"
+    在线教育: "100012"
+    企业服务: "100015"
+    新零售: "100017"
+    智能硬件: "100018"
+    互联网: "100020"
+    计算机软件: "100021"
+    计算机硬件: "100022"
+    计算机服务: "100023"
+    通信/网络设备: "100024"
+    运营商/增值服务: "100025"
+    电子/半导体/集成电路: "100026"
+    人工智能: "100028"
+    云计算: "100029"
+    物联网: "100030"
+    广告/公关/会展: "100101"
+    广播/影视: "100103"
+    文化艺术/娱乐: "100104"
+    银行: "100201"
+    保险: "100202"
+    互联网金融: "100206"
+    投资/融资: "100207"
+    租赁/拍卖/典当/担保: "100208"
+    财富管理: "100209"
+    其他金融业: "100210"
+    学前教育: "100301"
+    学校/学历教育: "100302"
+    培训/辅导机构: "100303"
+    学术/科研: "100304"
+    职业培训: "100305"
+    医疗服务: "100402"
+    医疗器械: "100403"
+    医美服务: "100404"
+    医药批发零售: "100406"
+    交通/运输: "100501"
+    批发/零售: "100503"
+    即时配送: "100505"
+    快递: "100506"
+    公路物流: "100507"
+    装卸搬运和仓储业: "100510"
+    客运服务: "100511"
+    咨询: "100601"
+    法律: "100602"
+    人力资源服务: "100604"
+    检测/认证: "100606"
+    其他专业服务: "100608"
+    房地产开发经营: "100701"
+    装修装饰: "100704"
+    建筑材料: "100705"
+    房地产中介/租赁: "100706"
+    土木工程: "100709"
+    汽车研发/制造: "100801"
+    汽车零部件: "100802"
+    4S店/后市场: "100803"
+    新能源汽车: "100804"
+    汽车经销商: "100806"
+    汽车后市场: "100807"
+    机械设备/机电/重工: "100901"
+    仪器仪表/工业自动化: "100902"
+    通用设备: "100906"
+    专用设备: "100907"
+    电气机械/器材: "100908"
+    金属制品: "100909"
+    化学原料/化学制品: "100912"
+    仪器仪表: "100913"
+    自动化设备: "100914"
+    新材料: "100916"
+    其他制造业: "100917"
+    食品/饮料/烟酒: "101001"
+    日化: "101002"
+    服装/纺织: "101003"
+    珠宝/首饰: "101006"
+    家具/家居: "101009"
+    家用电器: "101010"
+    进出口贸易: "101012"
+    餐饮: "101101"
+    酒店/民宿: "101102"
+    旅游/景区: "101103"
+    其他生活服务: "101106"
+    休闲/娱乐: "101107"
+    电力/热力/燃气/水利: "101205"
+    新能源: "101206"
+    光伏: "101208"
+    储能: "101209"
+    其他新能源: "101212"
+    政府/公共事业: "101301"
+    其他行业: "101304"
+    智能硬件/消费电子: "101401"
+    半导体/芯片: "101405"
+    电子/硬件开发: "101406"
+
+  stage:
+    不限: "0"
+    未融资: "801"
+    天使轮: "802"
+    A轮: "803"
+    B轮: "804"
+    C轮: "805"
+    D轮及以上: "806"
+    已上市: "807"
+    不需要融资: "808"
+
+  job_type:
+    全职: "1901"
+    兼职: "1903"
+    实习: "1902"

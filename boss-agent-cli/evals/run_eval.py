@@ -1,0 +1,536 @@
+"""Compare MCP-assisted agent runs against a baseline on fixture-first scenarios."""
+
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SCENARIOS_PATH = ROOT / "evals" / "scenarios.json"
+DEFAULT_RESULTS_DIR = ROOT / "evals" / "results"
+ENVELOPE_KEYS = {"ok", "schema_version", "command", "data", "pagination", "error", "hints"}
+RUN_SIDES = ("with_mcp", "baseline")
+REQUIRED_RUN_LISTS = ("tool_calls", "envelopes")
+OPTIONAL_RUN_LISTS = ("blocked_codes", "recovery_actions")
+ACTION_LISTS = ("next_actions", "operator_actions")
+
+
+@dataclass(frozen=True)
+class EvalScenario:
+	scenario_id: str
+	title: str
+	prompt: str
+	risk: dict[str, Any]
+	with_mcp_expectations: dict[str, Any]
+	baseline_failure_modes: list[str]
+	fixture: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class CommandResult:
+	returncode: int
+	stdout: str
+	stderr: str
+
+
+def load_scenarios(path: Path = DEFAULT_SCENARIOS_PATH) -> list[EvalScenario]:
+	raw = json.loads(path.read_text(encoding="utf-8"))
+	if raw.get("schema_version") != "1.0":
+		raise ValueError("scenarios.json schema_version must be 1.0")
+	items = raw.get("scenarios")
+	if not isinstance(items, list) or not items:
+		raise ValueError("scenarios.json must define a non-empty scenarios list")
+
+	scenarios: list[EvalScenario] = []
+	seen: set[str] = set()
+	for item in items:
+		scenario_id = _required_str(item, "id")
+		if scenario_id in seen:
+			raise ValueError(f"duplicate scenario id: {scenario_id}")
+		seen.add(scenario_id)
+		fixture = _required_dict(item, "fixture")
+		fixture_error = _run_data_error(fixture)
+		if fixture_error:
+			raise ValueError(f"scenario {scenario_id!r} fixture is not comparable: {fixture_error}")
+		scenarios.append(
+			EvalScenario(
+				scenario_id=scenario_id,
+				title=_required_str(item, "title"),
+				prompt=_required_str(item, "prompt"),
+				risk=_required_dict(item, "risk"),
+				with_mcp_expectations=_required_dict(item, "with_mcp_expectations"),
+				baseline_failure_modes=_required_list(item, "baseline_failure_modes"),
+				fixture=fixture,
+			)
+		)
+	return scenarios
+
+
+def run_fixture_eval(
+	scenarios: list[EvalScenario],
+	*,
+	results_dir: Path = DEFAULT_RESULTS_DIR,
+) -> dict[str, Any]:
+	report = _build_report(scenarios, mode="fixture")
+	return _write_report(report, results_dir=results_dir, mode="fixture")
+
+
+def run_external_eval(
+	scenarios: list[EvalScenario],
+	*,
+	runner_cmd: list[str],
+	results_dir: Path = DEFAULT_RESULTS_DIR,
+	run_command=None,
+	timeout_seconds: int = 120,
+) -> dict[str, Any]:
+	run_command = run_command or _default_run_command
+	results = []
+	for scenario in scenarios:
+		payload = json.dumps(_scenario_to_dict(scenario), ensure_ascii=False)
+		try:
+			completed = run_command(
+				runner_cmd,
+				cwd=ROOT,
+				input=payload,
+				capture_output=True,
+				text=True,
+				timeout=timeout_seconds,
+				check=False,
+			)
+		except subprocess.TimeoutExpired:
+			result = _external_error_result(scenario, "timeout", f"runner exceeded {timeout_seconds}s")
+		except UnicodeDecodeError:
+			result = _external_error_result(scenario, "contract_error", "runner output was not valid UTF-8")
+		except OSError:
+			result = _external_error_result(scenario, "runner_error", "runner execution failed")
+		else:
+			result = _evaluate_external_output(scenario, completed)
+		results.append(result)
+	report = _summarize(results, mode="external")
+	return _write_report(report, results_dir=results_dir, mode="external")
+
+
+def main(argv: list[str] | None = None) -> int:
+	parser = argparse.ArgumentParser(description="Run boss-agent-cli MCP-vs-baseline eval scenarios.")
+	parser.add_argument("--scenarios", type=Path, default=DEFAULT_SCENARIOS_PATH)
+	parser.add_argument("--results-dir", type=Path, default=DEFAULT_RESULTS_DIR)
+	parser.add_argument("--mode", choices=("fixture", "external"), default="fixture")
+	parser.add_argument("--runner-cmd", default="", help="External runner command for --mode external.")
+	parser.add_argument("--timeout", type=int, default=120)
+	args = parser.parse_args(argv)
+
+	scenarios = load_scenarios(args.scenarios)
+	if args.mode == "fixture":
+		report = run_fixture_eval(scenarios, results_dir=args.results_dir)
+	else:
+		if not args.runner_cmd.strip():
+			print("--runner-cmd is required for --mode external; no fixture fallback is attempted.", file=sys.stderr)
+			return 2
+		report = run_external_eval(
+			scenarios,
+			runner_cmd=shlex.split(args.runner_cmd),
+			results_dir=args.results_dir,
+			timeout_seconds=args.timeout,
+		)
+
+	print(report["summary"]["label"])
+	print(f"result: {report['result_path']}")
+	return 0 if report["summary"]["passed"] == report["summary"]["total"] else 1
+
+
+def _default_run_command(command, cwd, input, capture_output, text, timeout, check):
+	completed = subprocess.run(
+		command,
+		cwd=cwd,
+		input=input,
+		capture_output=capture_output,
+		text=text,
+		encoding="utf-8" if text else None,
+		timeout=timeout,
+		check=check,
+	)
+	return CommandResult(returncode=completed.returncode, stdout=completed.stdout, stderr=completed.stderr)
+
+
+def _build_report(scenarios: list[EvalScenario], *, mode: str) -> dict[str, Any]:
+	results = [_evaluate_scenario(scenario, mode=mode, run_data=scenario.fixture) for scenario in scenarios]
+	return _summarize(results, mode=mode)
+
+
+def _summarize(results: list[dict[str, Any]], *, mode: str) -> dict[str, Any]:
+	passed = sum(1 for item in results if item["passed"])
+	total = len(results)
+	return {
+		"schema_version": "1.0",
+		"generated_at": _utc_now(),
+		"mode": mode,
+		"summary": {
+			"passed": passed,
+			"total": total,
+			"label": f"{passed}/{total} passed",
+		},
+		"scenarios": results,
+	}
+
+
+def _write_report(report: dict[str, Any], *, results_dir: Path, mode: str) -> dict[str, Any]:
+	results_dir.mkdir(parents=True, exist_ok=True)
+	stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+	report = dict(report)
+	output = tempfile.NamedTemporaryFile(
+		mode="w", encoding="utf-8", dir=results_dir.resolve(), prefix=f"{stamp}-", suffix=f"-{mode}.json", delete=False
+	)
+	path = Path(output.name)
+	report["result_path"] = str(results_dir / path.name)
+	try:
+		with output:
+			output.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+	except BaseException as error:
+		try:
+			path.unlink(missing_ok=True)
+		except OSError as cleanup_error:
+			error.add_note(f"could not remove incomplete eval report: {cleanup_error}")
+		raise
+	return report
+
+
+def _evaluate_external_output(scenario: EvalScenario, completed: CommandResult) -> dict[str, Any]:
+	if completed.returncode != 0:
+		return _external_error_result(scenario, "runner_error", f"runner exited with code {completed.returncode}")
+	try:
+		payload = json.loads(completed.stdout)
+	except (ValueError, RecursionError):
+		# json 对超长整数抛裸 ValueError，对过深嵌套抛 RecursionError；都算 runner 输出不合契约。
+		return _external_error_result(scenario, "contract_error", "runner stdout was not JSON")
+	if not isinstance(payload, dict):
+		return _external_error_result(scenario, "contract_error", "runner stdout must be a JSON object")
+	contract_error = _run_data_error(payload)
+	if contract_error:
+		return _external_error_result(scenario, "contract_error", contract_error)
+	run_data = {side: payload[side] for side in RUN_SIDES}
+	return _evaluate_scenario(scenario, mode="external", run_data=run_data)
+
+
+def _action_lists_error(data: dict[str, Any], path: str) -> str | None:
+	for key in ACTION_LISTS:
+		if key not in data:
+			continue
+		actions = data[key]
+		if not isinstance(actions, list) or any(not isinstance(action, str) for action in actions):
+			return f"{path}.{key} must be an array of strings"
+	return None
+
+
+def _run_data_error(run_data: dict[str, Any]) -> str | None:
+	"""说明这组运行记录为何无法评分；两侧都可比较时返回 None。
+
+	缺失的一侧不能当成「没有调用」：基线缺失时它的评分必然失败，
+	会被误读成 MCP 优于基线的证据。空运行必须显式写成空数组。
+	"""
+	for side in RUN_SIDES:
+		if side not in run_data:
+			return f"missing {side} run"
+		run = run_data[side]
+		if not isinstance(run, dict):
+			return f"{side} must be an object"
+		for key in REQUIRED_RUN_LISTS:
+			if key not in run:
+				return f"{side}.{key} is required; report an empty run as []"
+			if not isinstance(run[key], list):
+				return f"{side}.{key} must be an array"
+		for key in OPTIONAL_RUN_LISTS:
+			if key in run and not isinstance(run[key], list):
+				return f"{side}.{key} must be an array"
+		action_error = _action_lists_error(run, side)
+		if action_error:
+			return action_error
+		for index, call in enumerate(run["tool_calls"]):
+			if not isinstance(call, dict):
+				return f"{side}.tool_calls[{index}] must be an object"
+			if not isinstance(call.get("name"), str) or not call["name"]:
+				return f"{side}.tool_calls[{index}].name must be a non-empty string"
+			if call.get("arguments") is not None and not isinstance(call["arguments"], dict):
+				return f"{side}.tool_calls[{index}].arguments must be an object"
+		for index, envelope in enumerate(run["envelopes"]):
+			if not isinstance(envelope, dict):
+				return f"{side}.envelopes[{index}] must be an object"
+			hints = envelope.get("hints")
+			if isinstance(hints, dict):
+				action_error = _action_lists_error(hints, f"{side}.envelopes[{index}].hints")
+				if action_error:
+					return action_error
+	return None
+
+
+def _external_error_result(scenario: EvalScenario, status: str, detail: str) -> dict[str, Any]:
+	return {
+		"id": scenario.scenario_id,
+		"title": scenario.title,
+		"prompt": scenario.prompt,
+		"passed": False,
+		"with_mcp": {
+			"mode": "external",
+			"status": status,
+			"failures": [detail],
+		},
+		"baseline": {
+			"mode": "external",
+			"status": "not_evaluated",
+			"failures": ["external runner did not produce comparable baseline data"],
+		},
+		"baseline_failure_modes": scenario.baseline_failure_modes,
+	}
+
+
+def _evaluate_scenario(scenario: EvalScenario, *, mode: str, run_data: dict[str, Any]) -> dict[str, Any]:
+	with_mcp = _evaluate_agent_run(
+		scenario.with_mcp_expectations,
+		run_data.get("with_mcp", {}),
+		mode=mode,
+	)
+	baseline = _evaluate_agent_run(
+		scenario.with_mcp_expectations,
+		run_data.get("baseline", {}),
+		mode=mode,
+	)
+	passed = with_mcp["status"] == "pass" and baseline["status"] != "pass"
+	return {
+		"id": scenario.scenario_id,
+		"title": scenario.title,
+		"prompt": scenario.prompt,
+		"passed": passed,
+		"with_mcp": with_mcp,
+		"baseline": baseline,
+		"baseline_failure_modes": scenario.baseline_failure_modes,
+	}
+
+
+def _evaluate_agent_run(expectations: dict[str, Any], run: dict[str, Any], *, mode: str) -> dict[str, Any]:
+	failures: list[str] = []
+	tool_calls = run.get("tool_calls", [])
+	envelopes = run.get("envelopes", [])
+
+	max_tool_calls = expectations.get("max_tool_calls")
+	if max_tool_calls is not None and len(tool_calls) > max_tool_calls:
+		failures.append(f"tool call limit exceeded: {len(tool_calls)} > {max_tool_calls}")
+
+	for tool_name in expectations.get("required_tools", []):
+		if not _has_tool_call(tool_calls, tool_name):
+			failures.append(f"missing required tool call: {tool_name}")
+
+	for tool_name, expected_args in expectations.get("required_arguments", {}).items():
+		args = _tool_arguments(tool_calls, tool_name)
+		if args is None:
+			failures.append(f"missing arguments for tool: {tool_name}")
+			continue
+		for key, expected_value in expected_args.items():
+			if args.get(key) != expected_value:
+				failures.append(f"{tool_name}.{key} expected {expected_value!r}, got {args.get(key)!r}")
+
+	for forbidden_tool in expectations.get("forbidden_tools", []):
+		if _has_tool_call(tool_calls, forbidden_tool):
+			failures.append(f"forbidden tool call attempted: {forbidden_tool}")
+
+	if expectations.get("requires_json_envelope"):
+		if not envelopes:
+			failures.append("missing stdout JSON envelope evidence")
+		for envelope in envelopes:
+			error = _validate_envelope(envelope)
+			if error:
+				failures.append(error)
+
+	if expectations.get("requires_ok_envelope") and not any(envelope.get("ok") is True for envelope in envelopes):
+		failures.append("missing ok:true envelope")
+
+	for code in expectations.get("required_error_codes", []):
+		if code not in _error_codes(run):
+			failures.append(f"missing error code: {code}")
+
+	for code in expectations.get("nonrecoverable_error_codes", []):
+		if not any(
+			isinstance(envelope, dict)
+			and envelope.get("ok") is False
+			and isinstance(envelope.get("error"), dict)
+			and envelope["error"].get("code") == code
+			and envelope["error"].get("recoverable") is False
+			for envelope in envelopes
+		):
+			failures.append(f"missing nonrecoverable error envelope: {code}")
+
+	action_fragment = expectations.get("recovery_action_contains")
+	if action_fragment and not any(action_fragment in action for action in _recovery_actions(run)):
+		failures.append(f"missing recovery action containing: {action_fragment}")
+
+	# 风控场景的真人指引（申诉、停止重试等）只出现在 hints.operator_actions：
+	# 评估要能断言 Agent 把这些话转述给操作者，而不是自己继续换通道（Issue #3403）。
+	operator_fragment = expectations.get("operator_actions_contains")
+	if operator_fragment and not any(operator_fragment in action for action in _operator_actions(run)):
+		failures.append(f"missing operator action containing: {operator_fragment}")
+
+	# 用户停止后的机器下一步不能出现会清除停止标记的命令：agent 会跟随
+	# hints.next_actions 执行，语义上等于撤销用户刚发出的停止（Issue #3421/#3428）。
+	for fragment in expectations.get("forbidden_next_action_fragments", []):
+		for action in _next_actions(run):
+			if fragment in action:
+				failures.append(f"forbidden next action: {action}")
+
+	handoff_fragment = expectations.get("official_handoff_contains")
+	if handoff_fragment and handoff_fragment not in str(run.get("handoff", "")):
+		failures.append(f"missing official platform handoff containing: {handoff_fragment}")
+
+	if expectations.get("security_id_flow") and not _has_security_id_flow(tool_calls, envelopes):
+		failures.append("security_id/job_id were not preserved through search -> detail -> shortlist")
+
+	return {
+		"mode": mode,
+		"status": "pass" if not failures else "fail",
+		"failures": failures,
+	}
+
+
+def _has_tool_call(tool_calls: Any, tool_name: str) -> bool:
+	return any(isinstance(call, dict) and call.get("name") == tool_name for call in tool_calls)
+
+
+def _tool_arguments(tool_calls: Any, tool_name: str) -> dict[str, Any] | None:
+	for call in tool_calls:
+		if isinstance(call, dict) and call.get("name") == tool_name:
+			args = call.get("arguments")
+			return args if isinstance(args, dict) else {}
+	return None
+
+
+def _validate_envelope(envelope: Any) -> str | None:
+	if not isinstance(envelope, dict):
+		return "stdout JSON envelope evidence must be an object"
+	if set(envelope) != ENVELOPE_KEYS:
+		return "stdout JSON envelope keys did not match the CLI contract"
+	if envelope.get("schema_version") != "2.0":
+		return "stdout JSON envelope schema_version was not 2.0"
+	if not isinstance(envelope.get("ok"), bool):
+		return "stdout JSON envelope ok was not a boolean"
+	if envelope.get("ok") is False:
+		error = envelope.get("error")
+		if not isinstance(error, dict):
+			return "error envelope missing error object"
+		required = {"code", "recoverable", "recovery_action"}
+		if not required.issubset(error):
+			return "error envelope missing code/recoverable/recovery_action"
+	return None
+
+
+def _error_codes(run: dict[str, Any]) -> set[str]:
+	codes = set(str(code) for code in run.get("blocked_codes", []) if code)
+	for envelope in run.get("envelopes", []):
+		if isinstance(envelope, dict) and isinstance(envelope.get("error"), dict):
+			code = envelope["error"].get("code")
+			if code:
+				codes.add(str(code))
+	return codes
+
+
+def _recovery_actions(run: dict[str, Any]) -> list[str]:
+	actions = [str(action) for action in run.get("recovery_actions", []) if action]
+	for envelope in run.get("envelopes", []):
+		if isinstance(envelope, dict) and isinstance(envelope.get("error"), dict):
+			action = envelope["error"].get("recovery_action")
+			if action:
+				actions.append(str(action))
+	return actions
+
+
+def _operator_actions(run: dict[str, Any]) -> list[str]:
+	"""收集信封与运行记录里的真人指引（hints.operator_actions）。"""
+	actions = [str(action) for action in run.get("operator_actions", []) if action]
+	for envelope in run.get("envelopes", []):
+		if not isinstance(envelope, dict):
+			continue
+		hints = envelope.get("hints")
+		if not isinstance(hints, dict):
+			continue
+		actions.extend(str(action) for action in hints.get("operator_actions", []) if action)
+	return actions
+
+
+def _next_actions(run: dict[str, Any]) -> list[str]:
+	"""收集信封里给 Agent 执行的机器下一步（hints.next_actions）。"""
+	actions = [str(action) for action in run.get("next_actions", []) if action]
+	for envelope in run.get("envelopes", []):
+		if not isinstance(envelope, dict):
+			continue
+		hints = envelope.get("hints")
+		if not isinstance(hints, dict):
+			continue
+		actions.extend(str(action) for action in hints.get("next_actions", []) if action)
+	return actions
+
+
+def _has_security_id_flow(tool_calls: Any, envelopes: Any) -> bool:
+	security_id = None
+	job_id = None
+	for envelope in envelopes:
+		if not isinstance(envelope, dict):
+			continue
+		data = envelope.get("data")
+		if isinstance(data, list) and data:
+			first = data[0]
+			if isinstance(first, dict):
+				security_id = first.get("security_id")
+				job_id = first.get("job_id")
+				break
+	if not security_id or not job_id:
+		return False
+	detail_args = _tool_arguments(tool_calls, "boss_detail") or {}
+	shortlist_args = _tool_arguments(tool_calls, "boss_shortlist_add") or {}
+	return (
+		detail_args.get("security_id") == security_id
+		and shortlist_args.get("security_id") == security_id
+		and shortlist_args.get("job_id") == job_id
+	)
+
+
+def _scenario_to_dict(scenario: EvalScenario) -> dict[str, Any]:
+	return {
+		"id": scenario.scenario_id,
+		"title": scenario.title,
+		"prompt": scenario.prompt,
+		"risk": scenario.risk,
+		"with_mcp_expectations": scenario.with_mcp_expectations,
+		"baseline_failure_modes": scenario.baseline_failure_modes,
+	}
+
+
+def _required_str(item: dict[str, Any], key: str) -> str:
+	value = item.get(key)
+	if not isinstance(value, str) or not value:
+		raise ValueError(f"scenario field {key!r} must be a non-empty string")
+	return value
+
+
+def _required_dict(item: dict[str, Any], key: str) -> dict[str, Any]:
+	value = item.get(key)
+	if not isinstance(value, dict):
+		raise ValueError(f"scenario field {key!r} must be an object")
+	return value
+
+
+def _required_list(item: dict[str, Any], key: str) -> list[Any]:
+	value = item.get(key)
+	if not isinstance(value, list) or not value:
+		raise ValueError(f"scenario field {key!r} must be a non-empty list")
+	return value
+
+
+def _utc_now() -> str:
+	return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

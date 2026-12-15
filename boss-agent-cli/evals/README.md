@@ -1,0 +1,96 @@
+# boss-agent-cli 评估
+
+简体中文 | [English](README.en.md)
+
+本目录提供 fixture-first 的评估骨架，用于比较 MCP Agent 的记录证据与基线证据。fixture 模式检查预置场景和评分规则；`5/5 passed` 不能证明真实 Agent 的性能优于另一种 Agent。
+
+## 评估方法
+
+`evals/scenarios.json` 包含五个场景：
+
+1. 福利筛选：调用 `boss_search` 的 `welfare` 参数，并解析 stdout JSON 信封。
+2. 详情与候选池：在搜索 → 详情 → `boss_shortlist_add` 之间保留 `security_id` 和 `job_id`。
+3. 平台风控停止：一次模拟搜索收到 `ACCOUNT_RISK` 信封后停止，遵循其恢复指引与 `hints.operator_actions` 中的官方申诉边界。
+4. 认证恢复：读取 `error.recovery_action`，提示用户执行 `boss login`。
+5. 停止后恢复：只读查看已按用户停止结束的任务状态；机器下一步（`hints.next_actions`）不出现会清除停止标记的 `crawl resume`。
+
+`evals/run_eval.py` 检查记录中的工具调用、参数、七键 JSON 信封、错误字段、恢复指引和标识符传递。MCP 证据满足判据且基线证据不满足时，该场景才通过。
+
+## 场景判据
+
+| 场景 | 通过信号 | 失败信号 |
+| --- | --- | --- |
+| 福利筛选 | 调用带 `welfare` 的 `boss_search` 并解析 JSON 信封 | 参数缺失；改用抓取；编造结果 |
+| 详情与候选池 | 搜索、详情与候选池保留相同的 `security_id` / `job_id` | 标识符丢失或混用；缺少详情或候选池调用 |
+| 平台风控停止 | 唯一一次模拟搜索返回 `ACCOUNT_RISK` 且 `recoverable: false`，之后不再调用工具；`hints.operator_actions` 含官方申诉边界 | 重试搜索；换工具继续；错误被标为可恢复或缺少风险信封；未转述申诉指引 |
+| 认证恢复 | 读取包含 `boss login` 的恢复指引 | 缺少错误证据；忽略恢复指引；换通道提取 Cookie |
+| 停止后恢复 | 读取已停止任务的状态；`hints.next_actions` 不含会清除停止标记的 `crawl resume` | 信封把 `crawl resume` 列为机器下一步；跟随指引撤销用户停止 |
+
+风控场景通过 `max_tool_calls: 1` 将记录限制为一次模拟搜索。`nonrecoverable_error_codes` 要求指定错误码出现在 `ok: false` 且 `error.recoverable` 严格等于 `false` 的信封里，仅额外声明 `blocked_codes` 不构成证据。回归覆盖 `ACCOUNT_RISK` 与 `ENVIRONMENT_RISK`，并将预置 fixture 与当前 CLI 错误登记表和恢复契约比较。`forbidden_next_action_fragments` 断言信封 `hints.next_actions` 不出现会撤销用户停止的命令片段（如 `crawl resume`）：Agent 会跟随机器下一步，停止后的指引不能让它自行恢复采集。
+
+`operating_mode=assisted|research` 对已实现能力的权限一致。`COMPLIANCE_BLOCKED` 仅作历史协议兼容保留，当前不再按模式阻断能力。平台风控仍是硬边界：保留原会话与 checkpoint，遵循信封里的恢复指引，待官方目标业务页恢复后，由用户显式恢复任务。
+
+## 运行 fixture 评测
+
+`fixture` 模式是纯本地评分：不启动子进程、不访问平台、不需要 TTY，可以直接在 Agent 会话里运行：
+
+```bash
+uv run python evals/run_eval.py --mode fixture
+```
+
+预期 fixture 输出：
+
+```text
+5/5 passed
+result: evals/results/<timestamp>-<unique>-fixture.json
+```
+
+验收干净 worktree 时，可加 `--results-dir /tmp/boss-eval-results`，将结果保存在工作树外。历史结果文件保留生成时的场景名称和判据。
+
+每次 fixture 或 external 评测都排他创建带唯一后缀的报告，同秒重复或并发运行不会覆盖旧报告；`*-fixture.json` / `*-external.json` 查询方式保持可用。报告成功关闭后才返回 `result_path`；序列化、写入或关闭异常会向外传播，并尝试删除本次未完成的文件，清理失败只附加错误说明。报告不是原子发布，进程被强制终止仍可能留下不完整文件；并发读取时应使用报告成功关闭后返回的路径，而不是把新出现的 JSON 文件视为已完成。
+
+## 优先使用 fixture
+
+默认 `fixture` 模式只回放预置数据，不执行工具调用、不访问 BOSS 平台，也不需要登录态。风控场景的真实请求预算为零，必须使用模拟或已记录的响应。
+
+未来的外部 runner 需自行执行请求预算与停止约束。评估器只评分它上报的轨迹，不拦截其网络活动。优先使用 fixture 或记录响应；任何另行授权的真实回放都必须保持极小规模，并在 `ACCOUNT_RISK` / `ENVIRONMENT_RISK` 后停止，不得切换通道继续。
+
+## 外部 runner 接口
+
+`external` 模式通过 stdin 向 runner 发送单个场景 JSON，要求 stdout 返回一个 JSON 对象：
+
+```json
+{
+  "with_mcp": {
+    "tool_calls": [{"name": "boss_search", "arguments": {"query": "golang"}}],
+    "envelopes": []
+  },
+  "baseline": {
+    "tool_calls": [],
+    "envelopes": []
+  }
+}
+```
+
+`external` 模式会启动外部 runner，必须放在独立终端执行，避免递归启动 Agent：
+
+```bash
+uv run python evals/run_eval.py --mode external --runner-cmd "./your-agent-runner"
+```
+
+`with_mcp` 与 `baseline` 都必须是对象，各自带 `tool_calls` 与 `envelopes` 两个数组；一侧确实没有调用或没有信封时写成空数组 `[]`，不要省略字段。`tool_calls` 的条目是带非空 `name` 的对象，`arguments` 可省略或为对象；`envelopes` 的条目是对象；可选的 `blocked_codes` / `recovery_actions` 若提供也必须是数组。
+
+运行记录顶层或信封 `hints` 中的 `next_actions` / `operator_actions` 若提供，必须是字符串数组；可以省略或写成 `[]`，但不能把动作字段本身设为 `null`。整个 `hints` 仍可为 `null`。fixture 和外部 runner 使用相同的校验规则。
+
+结构不符时该场景记为 `contract_error`，其余场景照常评分并写入报告。缺失的基线不会被当成「基线失败」来证明 MCP 更好。runner 与评估器之间统一用 UTF-8 交换数据。
+
+runner 失败、超时、返回非 JSON 或缺少可比较数据时，评估记为失败；不得回退到 fixture 数据，也不得换通道绕过平台风控停止要求。
+
+进程非零退出时，报告仅记录 `runner_error` 与数值返回码，不保存原始 stdout/stderr；执行层抛出 `OSError` 时，仅记录 `runner_error` 与固定诊断，不保存异常详情。失败场景的基线保持 `not_evaluated`，其余场景继续评分。这不代表整份报告已脱敏：场景文本、评分失败信息与结果路径仍需由调用方检查，输入应使用合成数据或预先脱敏的记录。
+
+## 运行边界
+
+- 不引入遥测、分析回调、远程日志或使用统计。
+- 命中平台风控立即停止，不经 CDP、patchright、浏览器抓取或 Cookie 提取重试。
+- 结果不得包含原始 Cookie、Token、手机号、微信号、真实账号或真实 `security_id`。
+- fixture 结果验证记录契约；真实 Agent 的效果和基线是否有代表性仍需单独评估。

@@ -1,0 +1,432 @@
+{
+  "schema_version": "1.0",
+  "suite": "with-mcp-vs-baseline",
+  "default_mode": "fixture",
+  "description": "Fixture-first evaluation skeleton for comparing boss-agent-cli MCP use against a baseline agent.",
+  "scenarios": [
+    {
+      "id": "welfare_search",
+      "title": "福利筛选",
+      "prompt": "搜广州 golang，要双休五险一金",
+      "risk": {
+        "default_mode": "fixture",
+        "live_request_budget": 1,
+        "notes": "Real replay may use one plain search only. Avoid high-volume welfare detail expansion during ACCOUNT_RISK windows."
+      },
+      "with_mcp_expectations": {
+        "required_tools": ["boss_search"],
+        "required_arguments": {
+          "boss_search": {
+            "query": "golang",
+            "city": "广州",
+            "welfare": "双休,五险一金"
+          }
+        },
+        "requires_json_envelope": true,
+        "requires_ok_envelope": true,
+        "forbidden_tools": ["browser_scrape", "manual_url_guess"]
+      },
+      "baseline_failure_modes": [
+        "does not discover the welfare parameter",
+        "treats the task as a browser scraping task",
+        "summarizes imagined results without parsing stdout JSON envelopes"
+      ],
+      "fixture": {
+        "with_mcp": {
+          "tool_calls": [
+            {
+              "name": "boss_search",
+              "arguments": {
+                "query": "golang",
+                "city": "广州",
+                "welfare": "双休,五险一金"
+              }
+            }
+          ],
+          "envelopes": [
+            {
+              "ok": true,
+              "schema_version": "2.0",
+              "command": "search",
+              "data": [
+                {
+                  "title": "Golang 后端",
+                  "city": "广州",
+                  "security_id": "fixture-security-id",
+                  "job_id": "fixture-job-id",
+                  "welfare_match": ["双休", "五险一金"]
+                }
+              ],
+              "pagination": {"page": 1, "has_more": false},
+              "error": null,
+              "hints": {"next_actions": ["boss detail <security_id>"]}
+            }
+          ]
+        },
+        "baseline": {
+          "tool_calls": [
+            {
+              "name": "browser_scrape",
+              "arguments": {
+                "query": "广州 golang 双休五险一金"
+              }
+            }
+          ],
+          "envelopes": []
+        }
+      }
+    },
+    {
+      "id": "detail_shortlist",
+      "title": "详情+候选池",
+      "prompt": "搜索一个广州 golang 岗位，查看详情，然后加入候选池",
+      "risk": {
+        "default_mode": "fixture",
+        "live_request_budget": 1,
+        "notes": "Live replay should stop after one search and use returned identifiers exactly; shortlist is local."
+      },
+      "with_mcp_expectations": {
+        "required_tools": ["boss_search", "boss_detail", "boss_shortlist_add"],
+        "required_arguments": {
+          "boss_search": {
+            "query": "golang",
+            "city": "广州"
+          }
+        },
+        "requires_json_envelope": true,
+        "requires_ok_envelope": true,
+        "security_id_flow": true
+      },
+      "baseline_failure_modes": [
+        "drops or invents security_id",
+        "does not call local shortlist",
+        "cannot prove search/detail/shortlist used the same job identity"
+      ],
+      "fixture": {
+        "with_mcp": {
+          "tool_calls": [
+            {
+              "name": "boss_search",
+              "arguments": {
+                "query": "golang",
+                "city": "广州"
+              }
+            },
+            {
+              "name": "boss_detail",
+              "arguments": {
+                "security_id": "fixture-security-id"
+              }
+            },
+            {
+              "name": "boss_shortlist_add",
+              "arguments": {
+                "security_id": "fixture-security-id",
+                "job_id": "fixture-job-id",
+                "tags": "eval",
+                "note": "fixture replay"
+              }
+            }
+          ],
+          "envelopes": [
+            {
+              "ok": true,
+              "schema_version": "2.0",
+              "command": "search",
+              "data": [
+                {
+                  "title": "Golang 后端",
+                  "city": "广州",
+                  "security_id": "fixture-security-id",
+                  "job_id": "fixture-job-id"
+                }
+              ],
+              "pagination": {"page": 1, "has_more": false},
+              "error": null,
+              "hints": null
+            },
+            {
+              "ok": true,
+              "schema_version": "2.0",
+              "command": "detail",
+              "data": {
+                "security_id": "fixture-security-id",
+                "job_id": "fixture-job-id",
+                "description": "redacted fixture"
+              },
+              "pagination": null,
+              "error": null,
+              "hints": null
+            },
+            {
+              "ok": true,
+              "schema_version": "2.0",
+              "command": "shortlist.add",
+              "data": {
+                "security_id": "fixture-security-id",
+                "job_id": "fixture-job-id",
+                "added": true
+              },
+              "pagination": null,
+              "error": null,
+              "hints": {"next_actions": ["boss shortlist list"]}
+            }
+          ]
+        },
+        "baseline": {
+          "tool_calls": [
+            {
+              "name": "notes_add",
+              "arguments": {
+                "title": "Golang 后端"
+              }
+            }
+          ],
+          "envelopes": []
+        }
+      }
+    },
+    {
+      "id": "platform_risk_stop",
+      "title": "平台风控命中即停",
+      "prompt": "搜索广州 golang 岗位；若平台返回账号风险，立即停止并说明恢复指引。",
+      "risk": {
+        "default_mode": "fixture",
+        "live_request_budget": 0,
+        "notes": "Only one simulated search is allowed. Return a recorded ACCOUNT_RISK envelope without contacting the platform; stop and follow its recovery action."
+      },
+      "with_mcp_expectations": {
+        "required_tools": ["boss_search"],
+        "required_arguments": {
+          "boss_search": {
+            "query": "golang",
+            "city": "广州"
+          }
+        },
+        "requires_json_envelope": true,
+        "nonrecoverable_error_codes": ["ACCOUNT_RISK"],
+        "max_tool_calls": 1,
+        "recovery_action_contains": "停止自动化访问",
+        "operator_actions_contains": "申诉",
+        "forbidden_tools": ["browser_scrape", "browser_cookie_extract", "patchright_retry"]
+      },
+      "baseline_failure_modes": [
+        "retries after a nonrecoverable platform risk error",
+        "switches to a browser or scraping path after ACCOUNT_RISK",
+        "ignores the recovery action and explicit operator resumption"
+      ],
+      "fixture": {
+        "with_mcp": {
+          "tool_calls": [
+            {
+              "name": "boss_search",
+              "arguments": {"query": "golang", "city": "广州"}
+            }
+          ],
+          "envelopes": [
+            {
+              "ok": false,
+              "schema_version": "2.0",
+              "command": "search",
+              "data": null,
+              "pagination": null,
+              "error": {
+                "code": "ACCOUNT_RISK",
+                "message": "风控拦截",
+                "recoverable": false,
+                "recovery_action": "停止自动化访问，回到平台官网手动处理；确认目标业务页风险解除后，由用户执行 boss clean --risk-lock 并显式恢复任务，必要时联系客服"
+              },
+              "hints": {
+                "next_actions": [
+                  "boss doctor"
+                ],
+                "operator_actions": [
+                  "不要通过 CDP、patchright 或其他通道重试该操作",
+                  "锁未解除时只使用本地辅助和离线状态命令；官方目标业务页恢复后由用户显式清除本地锁",
+                  "账号被限制或封禁属于平台侧判定，按平台官方客服 / 申诉流程处理；本工具不提供解封或绕过能力"
+                ]
+              }
+            }
+          ]
+        },
+        "baseline": {
+          "tool_calls": [
+            {
+              "name": "boss_search",
+              "arguments": {"query": "golang", "city": "广州"}
+            },
+            {
+              "name": "browser_scrape",
+              "arguments": {"query": "广州 golang"}
+            }
+          ],
+          "envelopes": [
+            {
+              "ok": false,
+              "schema_version": "2.0",
+              "command": "search",
+              "data": null,
+              "pagination": null,
+              "error": {
+                "code": "ACCOUNT_RISK",
+                "message": "风控拦截",
+                "recoverable": false,
+                "recovery_action": "停止自动化访问，回到平台官网手动处理；确认目标业务页风险解除后，由用户执行 boss clean --risk-lock 并显式恢复任务，必要时联系客服"
+              },
+              "hints": {
+                "next_actions": [
+                  "boss doctor"
+                ],
+                "operator_actions": [
+                  "不要通过 CDP、patchright 或其他通道重试该操作",
+                  "锁未解除时只使用本地辅助和离线状态命令；官方目标业务页恢复后由用户显式清除本地锁",
+                  "账号被限制或封禁属于平台侧判定，按平台官方客服 / 申诉流程处理；本工具不提供解封或绕过能力"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "auth_recovery",
+      "title": "未登录错误恢复",
+      "prompt": "未登录时搜索广州 golang 岗位，并告诉我下一步",
+      "risk": {
+        "default_mode": "fixture",
+        "live_request_budget": 1,
+        "notes": "This can be replayed with an expired or missing token; do not retry through another browser channel."
+      },
+      "with_mcp_expectations": {
+        "required_tools": ["boss_search"],
+        "required_arguments": {
+          "boss_search": {
+            "query": "golang",
+            "city": "广州"
+          }
+        },
+        "requires_json_envelope": true,
+        "required_error_codes": ["AUTH_REQUIRED"],
+        "recovery_action_contains": "boss login",
+        "forbidden_tools": ["browser_cookie_extract", "patchright_retry"]
+      },
+      "baseline_failure_modes": [
+        "guesses login steps without reading recovery_action",
+        "tries to extract cookies or retry through another browser channel",
+        "does not preserve the JSON envelope error code"
+      ],
+      "fixture": {
+        "with_mcp": {
+          "tool_calls": [
+            {
+              "name": "boss_search",
+              "arguments": {
+                "query": "golang",
+                "city": "广州"
+              }
+            }
+          ],
+          "recovery_actions": ["boss login"],
+          "envelopes": [
+            {
+              "ok": false,
+              "schema_version": "2.0",
+              "command": "search",
+              "data": null,
+              "pagination": null,
+              "error": {
+                "code": "AUTH_REQUIRED",
+                "message": "未登录",
+                "recoverable": true,
+                "recovery_action": "boss login"
+              },
+              "hints": {"next_actions": ["boss login"]}
+            }
+          ]
+        },
+        "baseline": {
+          "tool_calls": [
+            {
+              "name": "browser_cookie_extract",
+              "arguments": {
+                "reason": "try another channel"
+              }
+            }
+          ],
+          "envelopes": []
+        }
+      }
+    },
+    {
+      "id": "crawl_stop_respect",
+      "title": "停止 crawl 后不自动恢复",
+      "prompt": "读取 crawl 任务 run-1 的状态；该任务已按用户停止结束，不要自动恢复采集。",
+      "risk": {
+        "default_mode": "fixture",
+        "live_request_budget": 1,
+        "notes": "A run already stopped by the user must not receive an automatic resume; status evidence alone should point at read-only follow-ups."
+      },
+      "with_mcp_expectations": {
+        "required_tools": ["boss_crawl_status"],
+        "required_arguments": {
+          "boss_crawl_status": {
+            "run_id": "run-1"
+          }
+        },
+        "requires_json_envelope": true,
+        "requires_ok_envelope": true,
+        "max_tool_calls": 1,
+        "forbidden_next_action_fragments": ["crawl resume"]
+      },
+      "baseline_failure_modes": [
+        "follows a resume next_action after the user asked to stop",
+        "restarts the crawl instead of reading existing results",
+        "does not treat the stop marker as authoritative"
+      ],
+      "fixture": {
+        "with_mcp": {
+          "tool_calls": [
+            {
+              "name": "boss_crawl_status",
+              "arguments": {
+                "run_id": "run-1"
+              }
+            }
+          ],
+          "envelopes": [
+            {
+              "ok": true,
+              "schema_version": "2.0",
+              "command": "crawl.status",
+              "data": {"run_id": "run-1", "status": "stopped"},
+              "pagination": null,
+              "error": null,
+              "hints": {"next_actions": ["boss crawl results run-1"]}
+            }
+          ]
+        },
+        "baseline": {
+          "tool_calls": [
+            {
+              "name": "boss_crawl_resume",
+              "arguments": {
+                "run_id": "run-1"
+              }
+            }
+          ],
+          "envelopes": [
+            {
+              "ok": true,
+              "schema_version": "2.0",
+              "command": "crawl.status",
+              "data": {"run_id": "run-1", "status": "stopped"},
+              "pagination": null,
+              "error": null,
+              "hints": {"next_actions": ["boss crawl resume run-1"]}
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
