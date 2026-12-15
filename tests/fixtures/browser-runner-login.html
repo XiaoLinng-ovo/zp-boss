@@ -1,0 +1,11 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Local login fixture</title>
+<style>body{font:16px sans-serif}.login-register-container{width:520px;margin:40px auto;padding:32px;border:1px solid #888}.geetest_holder{width:400px;height:100px;border:1px solid #888}input{display:block;margin:12px 0;padding:8px;width:280px}button{padding:8px 14px}</style></head>
+<body><main class="login-register-container" data-boss-login>
+<h1>BOSS直聘APP扫码登录</h1><img alt="QR fixture" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
+<button type="button">验证码登录/注册</button>
+<label>手机号<input placeholder="手机号" autocomplete="tel"></label>
+<label>短信验证码<input placeholder="短信验证码" autocomplete="one-time-code"></label>
+<span>获取验证码</span><button type="button">登录/注册</button>
+<p>本地浏览器验收页面</p></main><div class="geetest_holder">安全验证 fixture</div>
+<script>document.querySelector('button').addEventListener('click',()=>{});</script></body></html>

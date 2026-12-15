@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.env*
+*.sqlite3*
+*.dpapi
+*.log
+browser-profile/
+storage_state.json
+login-*.jpg
+worker.lock
+worker.dirty

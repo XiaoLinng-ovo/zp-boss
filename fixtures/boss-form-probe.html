@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Offline Observed Form Probe</title>
+<style>body{font:14px sans-serif;margin:18px;background:#fff;color:#222}.publish-edit-form-row{display:flex;margin:10px 0}.publish-title{width:100px}.publish-content{width:600px}.job-type-item{display:inline-block;margin:0 8px 0 0;cursor:pointer}.active{color:teal}.ui-select-inner{border:1px solid #aaa;padding:4px;display:inline-block;min-width:90px;cursor:pointer}.ui-select-dropdown{background:#eee}.ui-select-item{cursor:pointer;padding:3px;list-style:none}textarea{width:580px;height:100px}input{padding:4px}</style>
+<div class="user-name">离线测试账号</div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">公&nbsp;&nbsp;司</div><div class="publish-content">离线测试公司</div></div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">招聘类型</div><div class="publish-content" id="types"><p class="job-type-item active">社招全职</p><p class="job-type-item">应届校园招聘</p><p class="job-type-item">实习生招聘</p><p class="job-type-item">兼职招聘</p></div></div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">职位名称</div><div class="publish-content"><input placeholder="请填写职位名称，如销售专员"></div></div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">职位描述</div><div class="publish-content"><textarea placeholder="请勿填写联系方式"></textarea></div></div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">职位类型</div><div class="publish-content"><input placeholder="选择职位类型"></div></div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">经验</div><div class="publish-content" id="experience"></div></div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">学历</div><div class="publish-content" id="education"></div></div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">薪资范围</div><div class="publish-content" id="salary"></div></div>
+<div role="group" class="publish-edit-form-row"><div class="publish-title">工作地址</div><div class="publish-content"><input placeholder="选择工作地点" readonly disabled value="杭州平台已有地址"></div></div>
+<div class="vip-phone-assistant"><input type="checkbox"><span>电话交换助手：测试号码</span></div>
+<button type="submit" class="btn-v2 btn-sure-v2" id="publish">发布</button><output id="result"></output>
+<script>
+const types=document.querySelector('#types');
+types.addEventListener('click',event=>{if(!event.target.classList.contains('job-type-item'))return;types.querySelector('.active').classList.remove('active');event.target.classList.add('active')});
+function picker(parent,initial,options,onchange){
+  const control=document.createElement('div');control.className='ui-select-inner';
+  const value=document.createTextNode(initial);control.append(value);
+  const arrow=document.createElement('span');arrow.className='ui-icon-arrow-down';arrow.setAttribute('role','group');arrow.textContent='\ue603';control.append(arrow);
+  control.addEventListener('click',()=>{
+    document.querySelector('.ui-select-dropdown')?.remove();
+    const popup=document.createElement('div');popup.className='ui-select-dropdown';popup.setAttribute('role','group');
+    const list=document.createElement('ul');list.className='ui-dropdown-list';popup.append(list);
+    for(const text of options){const item=document.createElement('li');item.className='ui-select-item';item.textContent=text;item.addEventListener('click',event=>{event.stopPropagation();value.textContent=text;popup.remove();onchange?.(text)});list.append(item)}
+    parent.append(popup);
+  });parent.append(control);return control;
+}
+picker(document.querySelector('#experience'),'请选择经验要求',['不限','1年以内','1-3年','3-5年','5-10年','10年以上']);
+picker(document.querySelector('#education'),'请选择最低学历',['不限','初中及以下','中专/中技','高中','大专','本科','硕士','博士']);
+const salary=document.querySelector('#salary');
+picker(salary,'最低月薪',['6k','8k','9k'],()=>{if(salary.querySelectorAll('.ui-select-inner').length===1){picker(salary,'9k',['9k','10k','12k']);picker(salary,'12个月',['12个月','13个月','14个月'])}});
+const scenario=location.hash.slice(1);
+const publish=document.querySelector('#publish');
+if(scenario==='offscreen')publish.style.marginTop='1400px';
+if(scenario==='disabled')publish.disabled=true;
+if(scenario==='duplicate')publish.after(publish.cloneNode(true));
+publish.addEventListener('click',()=>{
+  const marker=document.createElement('span');marker.textContent='OFFLINE_HANDLER_RECEIVED';document.body.append(marker);
+  if(scenario==='noop')return;
+  if(scenario==='validation'){
+    const error=document.createElement('div');error.className='ui-form-item-error';error.textContent='请选择职位类型';document.body.append(error);return;
+  }
+  document.querySelector('#result').textContent='发布成功';
+});
+</script></html>

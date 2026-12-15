@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; connect-src 'none'">
+<title>Offline desktop probe</title>
+<style>
+  body { font: 16px Arial, sans-serif; margin: 48px; color: #17251f; background: #f2f6f4; }
+  main { max-width: 720px; }
+  h1 { font-size: 24px; }
+  label { display: block; margin: 24px 0 8px; }
+  input { font: inherit; padding: 8px; width: 320px; background: #e0c93b; }
+  button { display: block; font: inherit; padding: 10px 18px; margin-top: 24px; background: #226c9e; color: white; }
+  output { display: block; margin-top: 24px; }
+  #target { background: #397b63; width: 320px; height: 96px; margin-top: 24px; }
+  #drag { position: absolute; left: 880px; top: 220px; width: 280px; height: 100px; background: #cc6d1f; touch-action: none; }
+</style>
+<main>
+  <h1>Offline desktop probe</h1>
+  <label for="input">Test value</label>
+  <input id="input" autocomplete="off" maxlength="256">
+  <button type="button" id="submit">Record value</button>
+  <output id="result" aria-live="polite">Idle</output>
+  <div id="target" aria-label="Pointer target"></div>
+  <output id="pointer">Pointer idle</output>
+  <div id="drag" aria-label="Offline drag target">Drag target</div>
+</main>
+<script>
+  function markRecorded() {
+    document.querySelector('#result').style.background = '#d84153';
+    document.querySelector('#result').style.height = '48px';
+  }
+  if (localStorage.getItem('desktop-profile-probe') === 'probe-123') markRecorded();
+  document.querySelector('#submit').addEventListener('click', () => {
+    document.querySelector('#result').textContent = 'Recorded: ' + document.querySelector('#input').value;
+    if (document.querySelector('#input').value === 'probe-123') {
+      localStorage.setItem('desktop-profile-probe', 'probe-123');
+      markRecorded();
+    }
+  });
+  document.querySelector('#target').addEventListener('pointermove', event => {
+    document.querySelector('#pointer').textContent = 'Pointer: ' + event.offsetX + ', ' + event.offsetY;
+  });
+  const drag = document.querySelector('#drag');
+  drag.addEventListener('pointerdown', event => {
+    drag.setPointerCapture(event.pointerId);
+    drag.dataset.held = 'yes';
+  });
+  drag.addEventListener('pointermove', event => {
+    if (drag.dataset.held === 'yes' && event.buttons === 1) drag.style.background = '#11a9be';
+  });
+  drag.addEventListener('pointerup', () => {
+    drag.dataset.held = 'no';
+    drag.style.background = '#8248a5';
+  });
+</script>
+</html>

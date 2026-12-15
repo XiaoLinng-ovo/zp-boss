@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Offline SMS Login Probe</title>
+<ul><li>我要找工作</li><li onclick="document.body.dataset.role='recruiter'">我要招聘</li></ul>
+<input type="tel" placeholder="手机号"><input placeholder="短信验证码" maxlength="6">
+<div class="btn-sms" onclick="this.textContent='60s';document.body.dataset.sends=Number(document.body.dataset.sends||0)+1">发送验证码</div>
+<label><input type="checkbox" class="agree-policy">已阅读并同意用户协议和隐私政策</label>
+<button class="sure-btn" onclick="document.querySelector('output').textContent='offline login clicked'">登录/注册</button>
+<output></output></html>

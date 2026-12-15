@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Offline Publication Probe</title>
+<style>body{font:14px sans-serif;margin:20px;color:#223344;background:white}form{display:grid;grid-template-columns:120px 360px;gap:8px}input,select,textarea{font:inherit;min-width:0;padding:4px}textarea{height:70px}h1{font-size:20px}</style>
+<h1>Offline Publication Probe</h1>
+<a href="publication-probe.html">职位管理</a><button id="open" type="button">发布岗位</button>
+<form onsubmit="return false">
+<label for="account">招聘者</label><input id="account" value="离线测试账号" readonly>
+<label for="company">公司名称</label><input id="company" value="离线测试企业" readonly>
+<label for="type">招聘类型</label><select id="type"><option>社招全职</option><option>应届校园招聘</option><option>实习生招聘</option><option>兼职招聘</option></select>
+<label for="title">职位名称</label><input id="title">
+<label for="description">职位描述</label><textarea id="description"></textarea>
+<label for="experience">经验</label><select id="experience"><option>不限</option><option>应届生</option><option>1年以内</option><option>1-3年</option><option>3-5年</option><option>5-10年</option><option>10年以上</option></select>
+<label for="education">学历</label><select id="education"><option>不限</option><option>初中及以下</option><option>高中</option><option>大专</option><option>本科</option><option>硕士</option><option>博士</option></select>
+<label for="min">最低薪资</label><select id="min"><option>5K</option><option>8K</option><option>10K</option></select>
+<label for="max">最高薪资</label><select id="max"><option>10K</option><option>12K</option><option>15K</option></select>
+<label for="months">薪资月数</label><select id="months"><option>12薪</option><option>13薪</option><option>14薪</option></select>
+<label for="address">工作地址</label><select id="address"><option>上海现有地址</option><option>北京现有地址</option></select>
+<label for="assistant">电话交换助手</label><input id="assistant" type="checkbox">
+<button id="publish" type="button">发布</button><output id="result"></output>
+</form><script>document.querySelector('#publish').addEventListener('click',()=>{document.querySelector('#result').textContent='发布成功';document.querySelector('#publish').disabled=true;});</script></html>

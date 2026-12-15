@@ -1,0 +1,11 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Local job search</title></head>
+<body><nav><a href="#jobs">职位管理</a><a href="#chat">沟通</a></nav>
+<button type="button" role="tab" aria-selected="true">全部</button>
+<input placeholder="搜索职位名称" aria-label="搜索职位名称">
+<article class="job-card" hidden><span>离线测试岗位</span><span>开放中</span></article>
+<script>
+document.querySelector('input').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && event.target.value === '离线测试岗位')
+    document.querySelector('.job-card').hidden = false;
+});
+</script></body></html>
