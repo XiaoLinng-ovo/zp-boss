@@ -24,7 +24,7 @@ class AccountProfileTests(unittest.TestCase):
     def setUp(self):
         local = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {'LOCALAPPDATA': local}))
-        self.root = Path(local).resolve() / 'SmartRecruit-Boss'
+        self.root = Path(local).resolve() / 'SmartRecruit-Boss-Standalone' / 'SmartRecruit-Boss'
 
     def worker(self, alias, *, crash=False):
         program = '''
@@ -58,7 +58,7 @@ except AgentError as error:
         account = self.root / 'accounts' / 'alice'
         self.assertTrue((account / 'worker.dirty').exists())
         self.assertEqual(worker_state('alice'), 'recovery_required')
-        with patch('boss_service.browser.windows_runner.WindowsPlaywrightRunner.profile_processes',
+        with patch('boss_service.browser.cdp_runner.WindowsCdpRunner.profile_processes',
                    return_value={object()}):
             with self.assertRaisesRegex(AgentError, 'BOSS_ACCOUNT_RECOVERY_REQUIRED'), account_profile('alice', recover=True):
                 self.fail('running browser was taken over')

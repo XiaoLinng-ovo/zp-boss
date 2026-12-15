@@ -33,8 +33,8 @@ class AccountLease:
         self.active = True
 
     def confirm_stopped(self):
-        from .windows_runner import WindowsPlaywrightRunner
-        if not self.active or WindowsPlaywrightRunner.profile_processes(self.profile):
+        from .cdp_runner import WindowsCdpRunner
+        if not self.active or WindowsCdpRunner.profile_processes(self.profile):
             raise AgentError('BOSS_ACCOUNT_RECOVERY_REQUIRED')
         self._dirty.unlink()
         self.active = False
@@ -46,7 +46,7 @@ def account_lock(key, *, existing_only=False):
     if os.name != 'nt':
         raise AgentError('BOSS_WINDOWS_REQUIRED')
     import msvcrt
-    from .windows_runner import local_data_root
+    from .paths import local_data_root
 
     root = local_data_root()
     accounts = root / 'accounts'
@@ -93,13 +93,13 @@ def worker_state(key):
 
 @contextmanager
 def account_profile(key, *, recover=False, authorize=None):
-    from .windows_runner import WindowsPlaywrightRunner
+    from .cdp_runner import WindowsCdpRunner
 
     with account_lock(key) as account:
         if authorize is not None:
             authorize(key)
         profile = private_directory(account, PROFILE_NAME)
-        if WindowsPlaywrightRunner.profile_processes(profile):
+        if WindowsCdpRunner.profile_processes(profile):
             raise AgentError('BOSS_ACCOUNT_RECOVERY_REQUIRED')
         dirty = account / 'worker.dirty'
         if _is_reparse_point(dirty) or (dirty.exists() and not dirty.is_file()):

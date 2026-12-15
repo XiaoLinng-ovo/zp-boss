@@ -10,7 +10,7 @@ ERRORS = '.error-message,.ui-form-item-error,.el-form-item__error,.form-error,.e
 RECEIPTS = '[role=status],[role=alert],[role=dialog],output,.ui-message,.toast'
 
 
-class BossPlaywrightForm:
+class BossBrowserForm:
     def __init__(self, context, permitted=lambda: True):
         self.context, self.permitted = context, permitted
         self.diagnostics = None
@@ -125,7 +125,7 @@ class BossPlaywrightForm:
         self.wait_for_publication_stage('发布表单', lambda doc: doc.locator('.publish-edit-form-row:visible'))
 
     def wait_for_publication_stage(self, label, find, *, unique=False):
-        from playwright.sync_api import Error
+        from .browser.cdp import BrowserError as Error
 
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -306,16 +306,19 @@ class BossPlaywrightForm:
         assistant = self.assistant()
         if assistant is not None:
             inputs.append(assistant)
-        allowed = [locator.element_handle() for locator in inputs]
+        for locator in inputs:
+            locator.evaluate('el => { el.setAttribute("data-boss-allowed", "1"); return true; }')
         controls = self.document().locator('input:visible,textarea:visible,select:visible,[contenteditable=true]:visible,[role=checkbox]:visible,[role=radio]:visible')
         try:
             for control in controls.all():
-                if not control.evaluate('(el, allowed) => allowed.includes(el)', allowed):
+                if not control.evaluate('el => el.getAttribute("data-boss-allowed") === "1"'):
                     raise PublicationPause('平台存在尚未适配的输入项，停止生成确认')
         finally:
-            for handle in allowed:
-                if handle is not None:
-                    handle.dispose()
+            for locator in inputs:
+                try:
+                    locator.evaluate('el => { el.removeAttribute("data-boss-allowed"); return true; }')
+                except Exception:
+                    pass
         salary = self.content('薪资范围').locator('.ui-select-inner:visible')
         if salary.count() != (2 if kind == '实习生招聘' else 3):
             raise PublicationPause('平台薪资控件结构已变化')
@@ -384,10 +387,10 @@ class BossPlaywrightForm:
             self.publish_button().click(trial=True, timeout=5000)
         except Exception:
             raise PublicationPause('发布按钮被遮挡、位置不稳定或不可用，未执行发布') from None
-        self.publication_trace('playwright_target_verified')
+        self.publication_trace('target_verified')
         self.clicked = True
         self.publish_button().click(timeout=5000, no_wait_after=True)
-        self.publication_trace('playwright_click_returned')
+        self.publication_trace('click_returned')
 
     def result_marker(self):
         for region in self.document().locator(RECEIPTS).all():
@@ -418,4 +421,4 @@ class BossPlaywrightForm:
                     'enabled': node.is_enabled(), 'bounds': node.bounding_box()}
                    for node in doc.locator('button.btn-v2.btn-sure-v2').all()[:5]]
         feedback = [self.text(node)[:1000] for node in doc.locator(RECEIPTS + ',' + ERRORS).all() if node.is_visible()][:20]
-        return {'engine': 'playwright', 'publishButtons': buttons, 'feedback': feedback}
+        return {'engine': 'cdp', 'publishButtons': buttons, 'feedback': feedback}

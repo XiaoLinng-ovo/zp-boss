@@ -209,9 +209,9 @@ class DesktopSession:
             try:
                 if self.publication is None:
                     from .publication import BossPublication
-                    from .playwright_form import BossPlaywrightForm
+                    from .browser_form import BossBrowserForm
                     browser_permitted = getattr(self.backend, 'publication_permitted', lambda: True)
-                    ui = BossPlaywrightForm(self.backend.publication_context(),
+                    ui = BossBrowserForm(self.backend.publication_context(),
                                             lambda: self.permitted() and browser_permitted())
                     if self.diagnostics_factory is not None:
                         ui.diagnostics = self.diagnostics_factory(self.binding["sessionId"], ui, self.backend.capture)

@@ -9,7 +9,9 @@ if ($Account -cnotmatch '^[a-z0-9][a-z0-9_-]{0,63}$') { throw 'Invalid BOSS acco
 $previousDataRoot = $env:BOSS_LOCAL_DATA_ROOT
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    if ($Standalone) {
+    # Login, workbench and the standalone API must always open the same profile.
+    # -Standalone is kept for compatibility and forces the canonical standalone root.
+    if ($Standalone -or [string]::IsNullOrWhiteSpace($env:BOSS_LOCAL_DATA_ROOT)) {
         $runtime = Join-Path $env:LOCALAPPDATA 'SmartRecruit-Boss-Standalone'
         [void](New-Item -ItemType Directory -Force -Path $runtime)
         $env:BOSS_LOCAL_DATA_ROOT = Join-Path $runtime 'SmartRecruit-Boss'

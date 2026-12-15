@@ -6,7 +6,7 @@ import tempfile
 
 from ..profile import MAX_ARCHIVE, _is_reparse_point
 from ..protocol import AgentError
-from .windows_runner import local_data_root
+from .paths import local_data_root
 
 MAX_FILE = 4 * ((MAX_ARCHIVE + 2) // 3) + 4096
 

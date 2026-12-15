@@ -282,7 +282,8 @@ class PublicationTests(unittest.TestCase):
 
     def test_invalid_content_is_rejected_before_any_platform_action(self):
         for changes in ({"phoneExchangeAssistant": "if_available"}, {"salaryMin": True}, {"recruitmentType": "full_time"},
-                        {"education": "invented"}, {"description": ""}, {"script": "evil"}):
+                        {"education": "invented"}, {"description": ""}, {"script": "evil"},
+                        {"employmentType": "part_time"}, {"employmentType": "internship"}):
             with self.assertRaises(AgentError):
                 self.prepare(**changes)
         self.assertEqual(self.ui.clicks, 0)

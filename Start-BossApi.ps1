@@ -33,7 +33,12 @@ if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyCon
 $logTag = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $stderr = Join-Path $runtime "boss-$logTag.err.log"
 $stdout = Join-Path $runtime "boss-$logTag.out.log"
-$envPatch = @{ BOSS_LOCAL_DATA_ROOT = (Join-Path $runtime 'SmartRecruit-Boss'); BOSS_LOCAL_API_TOKEN = $token }
+$dataRoot = if ([string]::IsNullOrWhiteSpace($env:BOSS_LOCAL_DATA_ROOT)) {
+    Join-Path $runtime 'SmartRecruit-Boss'
+} else {
+    $env:BOSS_LOCAL_DATA_ROOT
+}
+$envPatch = @{ BOSS_LOCAL_DATA_ROOT = $dataRoot; BOSS_LOCAL_API_TOKEN = $token }
 $process = Start-Process -FilePath $python -ArgumentList @('-E', '-B', '-X', 'utf8', '-m', 'boss_service.local_api', '--port', $Port) `
     -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -Environment $envPatch -PassThru `
     -RedirectStandardOutput $stdout -RedirectStandardError $stderr

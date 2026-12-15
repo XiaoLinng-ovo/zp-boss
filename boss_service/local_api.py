@@ -1,5 +1,5 @@
 """Authenticated loopback API for the standalone Windows BOSS workbench."""
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 import asyncio
 from contextlib import asynccontextmanager
 from hmac import compare_digest
@@ -10,20 +10,23 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .browser.account_profile import PROFILE_NAME, account_key, account_lock, worker_state
 from .browser.account_store import AccountStore
-from .browser.windows_runner import WindowsPlaywrightRunner
+from .browser.cdp_runner import WindowsCdpRunner
 from .browser.workbench import account_browser
 from .protocol import AgentError, uuid_string
 from .platform_api import PlatformSessions, PROTOCOL
 
 
+CLOSE_TIMEOUT = 120
+
+
 class AccountWorker:
-    """Playwright's synchronous objects never leave their owner thread."""
+    """Browser objects never leave their owner thread."""
 
     def __init__(self, browser, store, key):
         self.queue = Queue(maxsize=1)
@@ -99,8 +102,32 @@ class Workbenches:
             if worker.closing or not worker.active.done():
                 raise AgentError('BOSS_ACCOUNT_OPERATION_BUSY')
             future = worker.active = Future()
-            worker.queue.put_nowait((future, operation))
+
+            def invoke(bench):
+                try:
+                    return operation(bench)
+                except AgentError as error:
+                    record = getattr(bench, 'record_failure', None)
+                    if record is not None:
+                        try:
+                            record(error)
+                        except Exception:
+                            pass
+                    raise
+
+            worker.queue.put_nowait((future, invoke))
         return future.result()
+
+    @staticmethod
+    def _finish_close(key, worker, workers, lock):
+        try:
+            worker.closed.result(timeout=CLOSE_TIMEOUT)
+        except FutureTimeoutError:
+            raise AgentError('BOSS_ACCOUNT_CLOSE_UNAVAILABLE') from None
+        with lock:
+            if workers.get(key) is worker:
+                del workers[key]
+        return {'state': 'closed'}
 
     def close(self, key):
         with self.lock:
@@ -109,19 +136,20 @@ class Workbenches:
                 return {'state': 'closed'}
             worker.closing = True
             worker.stop.set()
-        worker.closed.result(timeout=30)
-        with self.lock:
-            if self.workers.get(key) is worker:
-                del self.workers[key]
-        return {'state': 'closed'}
+        return self._finish_close(key, worker, self.workers, self.lock)
 
     def shutdown(self):
+        # Signal every worker before waiting so a long operation in one account
+        # cannot prevent other accounts from receiving their stop request.
         with self.lock:
             self.stopping = True
-            keys = list(self.workers)
-        for key in keys:
+            workers = list(self.workers.items())
+            for _, worker in workers:
+                worker.closing = True
+                worker.stop.set()
+        for key, worker in workers:
             try:
-                self.close(key)
+                self._finish_close(key, worker, self.workers, self.lock)
             except Exception:
                 # The account lease retains its recovery evidence if shutdown failed.
                 continue
@@ -183,6 +211,10 @@ def create_app(*, token=None, store=None, browser=account_browser, platform_only
     platform = PlatformSessions(store, benches, capacity)
 
     def authorize(request: Request):
+        # The top-level status page is read-only and contains no account or secret data.
+        # Direct browser navigation has no Origin header; API routes still require Bearer auth.
+        if request.method == 'GET' and request.url.path == '/' and request.headers.get('origin') is None:
+            return
         header = request.headers.get('authorization', '')
         if (request.headers.get('origin') is not None or not header.isascii()
                 or not compare_digest(header, 'Bearer ' + token)):
@@ -247,6 +279,21 @@ def create_app(*, token=None, store=None, browser=account_browser, platform_only
     def call(key, operation):
         return benches.call(account_key(key), operation)
 
+    @app.get('/', include_in_schema=False)
+    def landing():
+        return HTMLResponse("""<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>BOSS 独立执行服务</title><style>
+body{margin:0;background:#f4f7f6;color:#172624;font:16px/1.7 "Microsoft YaHei",sans-serif}
+main{max-width:680px;margin:12vh auto;padding:32px;background:#fff;border:1px solid #d7e2df;border-radius:12px;box-shadow:0 8px 28px rgba(0,40,35,.08)}
+h1{margin:0 0 12px;font-size:28px}.ok{color:#006c62;font-weight:700}code{background:#eef4f2;padding:2px 6px;border-radius:4px}p{margin:10px 0}
+</style><main><h1>BOSS 独立执行服务</h1>
+<p><span class="ok">● 服务正在运行</span></p>
+<p>这是本机 FastAPI 后端，不是业务管理后台。账号、登录、职位预填、确认发布和只读核对接口位于 <code>/v1/*</code>，均要求 Bearer 鉴权。</p>
+<p>健康检查接口为 <code>GET /v1/health</code>。认证令牌不会在此页面显示。</p>
+</main></html>""")
+
     @app.get('/v1/health')
     def health():
         return {'state': 'ready', **({**PROTOCOL, 'release': os.environ.get('BOSS_NATIVE_RELEASE')} if platform_only else {})}
@@ -288,7 +335,7 @@ def create_app(*, token=None, store=None, browser=account_browser, platform_only
             raise AgentError('BOSS_ACCOUNT_NOT_FOUND')
         with account_lock(key) as directory:
             profile = directory / PROFILE_NAME
-            if profile.is_dir() and WindowsPlaywrightRunner.profile_processes(profile):
+            if profile.is_dir() and WindowsCdpRunner.profile_processes(profile):
                 raise AgentError('BOSS_ACCOUNT_RECOVERY_REQUIRED')
             record = store.set_status(key, body.status)
         return describe(record)
@@ -378,6 +425,16 @@ def create_app(*, token=None, store=None, browser=account_browser, platform_only
     return app
 
 
+def _preflight_browser_runtime():
+    try:
+        import psutil  # noqa: F401
+        import websockets  # noqa: F401
+    except ImportError as error:
+        raise RuntimeError('Install the Windows browser dependencies before starting the API') from error
+    from .browser.native_login import installed_chrome
+    installed_chrome()
+
+
 def main():
     import argparse
     import uvicorn
@@ -387,11 +444,8 @@ def main():
     parser.add_argument('--platform-only', action='store_true')
     parser.add_argument('--capacity', type=int, choices=range(1, 9), default=2)
     args = parser.parse_args()
-    if args.platform_only:
-        from .browser.native_login import installed_chrome
-        import psutil  # noqa: F401
-        from playwright.sync_api import sync_playwright  # noqa: F401
-        installed_chrome()
+    # /v1/health must not report ready when browser operations cannot start.
+    _preflight_browser_runtime()
     uvicorn.run(create_app(platform_only=args.platform_only, capacity=args.capacity), host='127.0.0.1',
                 port=args.port, access_log=False, proxy_headers=False)
 

@@ -13,6 +13,8 @@ EDUCATION = {"any": "不限", "junior_secondary": "初中及以下", "senior_sec
              "associate": "大专", "bachelor": "本科", "master": "硕士", "doctorate": "博士"}
 EXPERIENCE = {"any": "不限", "graduate": "在校/应届", "under_1": "1年以内", "1_3": "1-3年",
               "3_5": "3-5年", "5_10": "5-10年", "over_10": "10年以上"}
+EMPLOYMENT = {"social_full_time": "full_time", "campus_graduate": "full_time",
+              "internship": "internship", "part_time": "part_time"}
 
 
 class PublicationPause(Exception):
@@ -40,6 +42,8 @@ def validate_content(value):
             or value["recruitmentType"] not in RECRUITMENT or value["education"] not in EDUCATION
             or value["experience"] not in EXPERIENCE or value["phoneExchangeAssistant"] not in ("disabled", "requested")
             or value["employmentType"] not in ("full_time", "part_time", "internship")):
+        raise AgentError("PUBLICATION_CONTENT_INVALID")
+    if value["employmentType"] != EMPLOYMENT[value["recruitmentType"]]:
         raise AgentError("PUBLICATION_CONTENT_INVALID")
     lo, hi, months = value["salaryMin"], value["salaryMax"], value["salaryMonths"]
     if (type(lo) is not int or type(hi) is not int or not 1 <= lo <= hi <= 10_000_000

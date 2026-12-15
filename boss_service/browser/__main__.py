@@ -6,7 +6,7 @@ from ..protocol import AgentError, uuid_string
 from .account_profile import PROFILE_NAME, account_key, account_lock, worker_state
 from .account_store import AccountStore
 from .native_login import open_native_login
-from .windows_runner import WindowsPlaywrightRunner
+from .cdp_runner import WindowsCdpRunner
 from .workbench import account_browser, _report, serve
 
 
@@ -24,7 +24,7 @@ def accounts(args):
         # Serialize policy changes with browser startup and shutdown for this account.
         with account_lock(key) as directory:
             profile = directory / PROFILE_NAME
-            if profile.is_dir() and WindowsPlaywrightRunner.profile_processes(profile):
+            if profile.is_dir() and WindowsCdpRunner.profile_processes(profile):
                 raise AgentError('BOSS_ACCOUNT_RECOVERY_REQUIRED')
             record = store.set_status(key, 'enabled' if action == 'enable' else 'disabled')
     else:

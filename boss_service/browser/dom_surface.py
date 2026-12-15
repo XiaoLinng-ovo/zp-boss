@@ -1,19 +1,10 @@
-"""Bounded DOM snapshots implementing the extracted accessibility port.
-
-Reads are batched; only the exact mutation target gets a short-lived handle.
-"""
-from contextlib import contextmanager
+"""Bounded DOM snapshot primitives shared by the CDP surface."""
 from types import SimpleNamespace
-from uuid import uuid4
-
-from ..ports import SurfaceChanged
-from ..publication import PublicationPause
-from .network_policy import trusted_document
 
 STATES = SimpleNamespace(STATE_SHOWING="showing", STATE_VISIBLE="visible", STATE_ENABLED="enabled",
                          STATE_CHECKED="checked", STATE_EDITABLE="editable", STATE_SELECTED="selected")
 
-SNAPSHOT = r"""([key, nonce]) => {
+SNAPSHOT = r'''([key, nonce]) => {
   const state = window[key] ??= {nonce, ids: new WeakMap(), refs: new Map(), next: 0};
   for (const [id, ref] of state.refs) if (!ref.deref()?.isConnected) state.refs.delete(id);
   const nodes = [];
@@ -54,7 +45,7 @@ SNAPSHOT = r"""([key, nonce]) => {
   }
   visit(document.body, null, 0);
   return {nodes, nonce: state.nonce};
-}"""
+}'''
 
 
 class State:
@@ -63,119 +54,3 @@ class State:
 
     def contains(self, flag):
         return flag in self.flags
-
-
-class Node:
-    def __init__(self, surface, frame, nonce, data):
-        self.surface, self.frame, self.nonce, self.data = surface, frame, nonce, data
-        self.url = frame.url
-        self.children = []
-        self.parent = None
-        self.name = data['name']
-
-    def __iter__(self):
-        return iter(self.children)
-
-    def getRoleName(self):
-        return self.data['role']
-
-    def getState(self):
-        return State(self.data['flags'])
-
-    def getAttributes(self):
-        return self.data['attrs']
-
-    def queryDocument(self):
-        return SimpleNamespace(getAttributeValue=lambda key: self.url if key == 'URI' else '')
-
-    def queryText(self):
-        return SimpleNamespace(getText=lambda start, end: self.data['value'])
-
-    def querySelection(self):
-        return SimpleNamespace(nSelectedChildren=0)
-
-    def getRelationSet(self):
-        return []
-
-    def queryEditableText(self):
-        def fill(value):
-            with self.surface.target(self, 'fill') as element:
-                element.fill(value, timeout=2000)
-            return True
-        return SimpleNamespace(setTextContents=fill)
-
-    def queryComponent(self):
-        def focus():
-            with self.surface.target(self, 'focus') as element:
-                element.focus()
-            return True
-        return SimpleNamespace(grabFocus=focus)
-
-    def queryAction(self):
-        def click(index):
-            if index != 0:
-                return False
-            with self.surface.target(self, 'click') as element:
-                element.click(timeout=2000)
-            return True
-        return SimpleNamespace(nActions=1, getName=lambda index: 'click', doAction=click)
-
-
-class PlaywrightSurface:
-    def __init__(self, page, target_allowed):
-        self.page, self.target_allowed = page, target_allowed
-        self.states = STATES
-        self.key = '__boss_' + uuid4().hex
-
-    def check(self):
-        return self.page()
-
-    @contextmanager
-    def target(self, node, operation):
-        page = self.check()
-        frame = node.frame
-        if frame not in page.frames or frame.url != node.url or not trusted_document(frame.url):
-            raise SurfaceChanged()
-        handle = frame.evaluate_handle('''([key,nonce,id]) => {
-          const state = window[key];
-          return state?.nonce === nonce ? state.refs.get(id)?.deref() ?? null : null;
-        }''', [self.key, node.nonce, node.data['id']])
-        try:
-            element = handle.as_element()
-            if (element is None or self.check() != page or frame.url != node.url
-                    or not self.target_allowed(element, frame, operation)):
-                raise PublicationPause('平台页面控件已变化或不属于当前操作范围')
-            yield element
-        finally:
-            handle.dispose()
-
-    def documents(self):
-        page = self.check()
-        roots = []
-        for frame in page.frames:
-            if not trusted_document(frame.url):
-                continue
-            try:
-                snapshot = frame.evaluate(SNAPSHOT, [self.key, uuid4().hex])
-                nodes = [Node(self, frame, snapshot['nonce'], item) for item in snapshot['nodes']]
-                for node in nodes:
-                    node.children = [nodes[index] for index in node.data['children']]
-                    parent = node.data['parent']
-                    node.parent = nodes[parent] if parent is not None else None
-                if nodes:
-                    if frame == page.main_frame:
-                        roots.insert(0, nodes[0])
-                    else:
-                        roots.append(nodes[0])
-            except Exception:
-                raise SurfaceChanged() from None
-        if roots:
-            for root in roots[1:]:
-                roots[0].children.append(root)
-                root.parent = roots[0]
-            return roots[:1]
-        return []
-
-    def submit_search(self, search_input):
-        with self.target(search_input, 'search') as element:
-            element.press('Enter', timeout=2000)

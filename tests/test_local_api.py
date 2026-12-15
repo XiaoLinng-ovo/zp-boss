@@ -18,8 +18,9 @@ except ModuleNotFoundError as error:
 
 from boss_service.browser.account_store import AccountStore
 from boss_service.browser.account_profile import account_profile
-from boss_service.browser.windows_runner import WindowsPlaywrightRunner
+from boss_service.browser.cdp_runner import WindowsCdpRunner
 from boss_service.browser.workbench import Workbench
+import boss_service.local_api as local_api
 from boss_service.protocol import AgentError
 from test_publication import content
 
@@ -27,7 +28,7 @@ from test_publication import content
 class LocalApiTests(unittest.TestCase):
     def setUp(self):
         self.store = AccountStore(self.enterContext(TemporaryDirectory()))
-        self.started, self.stopped = [], []
+        self.started, self.stopped, self.failures = [], [], []
         self.entered, self.release = Event(), Event()
         self.addCleanup(self.release.set)
         token = 'local-test-token-' * 3
@@ -58,6 +59,10 @@ class LocalApiTests(unittest.TestCase):
                 test.assertEqual(get_ident(), owner)
                 return 'page_blank'
 
+            def record_failure(self, error):
+                test.assertEqual(get_ident(), owner)
+                test.failures.append(error.code)
+
             def verify(self, *, attempts):
                 test.assertEqual(get_ident(), owner)
                 if key == 'alice':
@@ -76,6 +81,12 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/v1/health', headers={'Origin': 'http://localhost'}).status_code, 401)
         self.assertEqual(self.client.get('/v1/health', headers={'Host': 'example.org'}).status_code, 400)
         self.assertEqual(self.client.get('/v1/health').headers['cache-control'], 'no-store')
+        landing = self.client.get('/', headers={'Authorization': ''})
+        self.assertEqual(landing.status_code, 200)
+        self.assertIn('BOSS 独立执行服务', landing.text)
+        self.assertNotIn('local-test-token', landing.text)
+        self.assertEqual(landing.headers['cache-control'], 'no-store')
+        self.assertEqual(self.client.get('/', headers={'Origin': 'http://localhost'}).status_code, 401)
         response = self.client.post('/v1/accounts/alice/login/sms/confirm', json={'code': 'private-invalid'})
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json(), {'code': 'BOSS_API_INPUT_INVALID'})
@@ -96,6 +107,7 @@ class LocalApiTests(unittest.TestCase):
             finally:
                 self.release.set()
             self.assertEqual(response.result(timeout=5).json(), {'code': 'DESKTOP_LOGIN_NOT_VERIFIED'})
+            self.assertEqual(self.failures, ['DESKTOP_LOGIN_NOT_VERIFIED'])
         self.assertEqual(self.client.delete(alice + '/browser').json(), {'state': 'closed'})
         self.assertEqual(self.stopped, ['alice'])
         self.assertEqual(self.client.post(alice + '/browser').status_code, 200)
@@ -114,12 +126,44 @@ class LocalApiTests(unittest.TestCase):
         self.assertFalse(self.started)
 
 
+class WorkbenchesCloseTests(unittest.TestCase):
+    def test_close_timeout_returns_named_error_and_keeps_worker_fenced(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        store = AccountStore(root)
+        release = Event()
+
+        @contextmanager
+        def browser(_, __):
+            class Runner:
+                def is_alive(self):
+                    return True
+
+                def wait_for_input(self):
+                    release.wait(1)
+                    return True
+
+            class Bench:
+                runner = Runner()
+
+            yield Bench()
+
+        benches = local_api.Workbenches(store, browser)
+        benches.open('alice')
+        with patch.object(local_api, 'CLOSE_TIMEOUT', 0.02):
+            with self.assertRaisesRegex(AgentError, 'BOSS_ACCOUNT_CLOSE_UNAVAILABLE'):
+                benches.close('alice')
+        self.assertIn('alice', benches.workers)
+        release.set()
+        self.assertEqual(benches.close('alice'), {'state': 'closed'})
+        self.assertNotIn('alice', benches.workers)
+
+
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('BOSS_WINDOWS_BROWSER_TESTS') == '1',
                      'Set BOSS_WINDOWS_BROWSER_TESTS=1 with Windows dependencies installed')
-class LocalApiPlaywrightPublicationTests(unittest.TestCase):
+class LocalApiCdpPublicationTests(unittest.TestCase):
     def test_authenticated_current_page_list_waits_for_trusted_iframe_and_returns_visible_rows(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.enterContext(patch('boss_service.browser.windows_runner.local_data_root', return_value=root))
+        self.enterContext(patch('boss_service.browser.paths.local_data_root', return_value=root))
         store = AccountStore(root)
         fixture = root / 'recruiter-list.html'
         fixture.write_text('''<!doctype html><meta charset="utf-8"><div id="app"></div><script>
@@ -143,7 +187,7 @@ if (location.pathname === '/web/chat/job/list') {
         @contextmanager
         def browser(store, key):
             with account_profile(key) as lease:
-                runner = WindowsPlaywrightRunner.start_fixture(fixture, account_path=lease.profile)
+                runner = WindowsCdpRunner.start_fixture(fixture, account_path=lease.profile)
                 try:
                     yield Workbench(runner, account=key, store=store)
                 finally:
@@ -173,7 +217,7 @@ if (location.pathname === '/web/chat/job/list') {
 
     def test_platform_draft_to_single_confirmed_publish_offline(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.enterContext(patch('boss_service.browser.windows_runner.local_data_root', return_value=root))
+        self.enterContext(patch('boss_service.browser.paths.local_data_root', return_value=root))
         store = AccountStore(root)
         form = (Path(__file__).resolve().parents[1] / 'fixtures' / 'boss-form-probe.html').read_text(encoding='utf-8')
         fixture = root / 'delayed-publication.html'
@@ -195,7 +239,7 @@ document.querySelector('#new-job').onclick = () => setTimeout(() => {
         @contextmanager
         def browser(store, key):
             with account_profile(key) as lease:
-                runner = WindowsPlaywrightRunner.start_fixture(fixture, account_path=lease.profile)
+                runner = WindowsCdpRunner.start_fixture(fixture, account_path=lease.profile)
                 try:
                     yield Workbench(runner, account=key, store=store)
                 finally:

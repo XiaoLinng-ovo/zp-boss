@@ -40,7 +40,7 @@ class WorkbenchLifecycleTests(unittest.TestCase):
         runner.close.side_effect = lambda: events.append('close') or True
         with patch.object(workbench, 'account_profile', account), \
              patch.object(workbench, 'AccountStore', return_value=self.store), \
-             patch.object(workbench.WindowsPlaywrightRunner, 'start_account', return_value=runner), \
+             patch.object(workbench.WindowsCdpRunner, 'start_account', return_value=runner), \
              patch.object(workbench, 'export_profile', side_effect=scan), \
              patch.object(workbench, 'save_archive', side_effect=save), \
              patch('sys.stdin', StringIO(lines)) as terminal, redirect_stdout(StringIO()):
@@ -70,6 +70,14 @@ class WorkbenchLifecycleTests(unittest.TestCase):
         self.assertIsNone(error)
         self.runner.open_login_entry.assert_called_once_with(recruiter=True)
         self.assertEqual(events, ['locked', 'close', 'stopped', 'unlocked'])
+
+    def test_operation_error_is_recorded_once_through_command(self):
+        runner, record = Mock(), Mock()
+        runner.open_login_entry.side_effect = AgentError('BOSS_LOGIN_ENTRY_NOT_READY')
+        wb = workbench.Workbench(runner, record_result=record)
+        with self.assertRaisesRegex(AgentError, 'BOSS_LOGIN_ENTRY_NOT_READY'):
+            wb.command('login')
+        record.assert_called_once_with(ok=False, error='BOSS_LOGIN_ENTRY_NOT_READY')
 
     def test_verification_retries_record_one_final_result(self):
         runner, record = Mock(), Mock()

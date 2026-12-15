@@ -5,15 +5,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from boss_service.browser.windows_runner import WindowsPlaywrightRunner
+from boss_service.browser.cdp import CdpConnection
+from boss_service.browser.cdp_runner import WindowsCdpRunner
 from boss_service.browser import local_profile
 from boss_service.browser.account_profile import account_profile
 from boss_service.browser.account_store import AccountStore
 from boss_service.browser.workbench import Workbench
-from boss_service.ports import RECRUITER_URL
+from boss_service.ports import LOGIN_URL, RECRUITER_URL
 from boss_service.profile import export_profile
 from boss_service.protocol import AgentError
 from boss_service.session import DesktopSession, Purpose
@@ -30,11 +31,21 @@ def assigned_scope():
     return dict(assigned, provider='boss', generation=1)
 
 
+class CdpRunnerEntryUnitTests(unittest.TestCase):
+    def test_lazy_general_login_switches_an_existing_recruiter_entry(self):
+        runner = object.__new__(WindowsCdpRunner)
+        runner._lazy, runner._conn = True, None
+        runner.current_url = Mock(side_effect=[RECRUITER_URL, LOGIN_URL])
+        runner._open_url_without_cdp = Mock(return_value={'frameId': ''})
+        self.assertEqual(runner.open_login_entry(recruiter=False), 'login_controls_ready')
+        runner._open_url_without_cdp.assert_called_once_with(LOGIN_URL)
+
+
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('BOSS_WINDOWS_BROWSER_TESTS') == '1',
                      'Set BOSS_WINDOWS_BROWSER_TESTS=1 with Windows dependencies installed')
 class WindowsRunnerTests(unittest.TestCase):
     def start(self, fixture=FIXTURE, **kwargs):
-        runner = WindowsPlaywrightRunner.start_fixture(fixture, **kwargs)
+        runner = WindowsCdpRunner.start_fixture(fixture, **kwargs)
         self.addCleanup(self.finish, runner)
         return runner
 
@@ -63,7 +74,7 @@ class WindowsRunnerTests(unittest.TestCase):
 
     def test_account_entry_does_not_reopen_when_site_goes_back_to_status_page(self):
         local = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.enterContext(patch('boss_service.browser.windows_runner.local_data_root', return_value=local))
+        self.enterContext(patch('boss_service.browser.paths.local_data_root', return_value=local))
         with account_profile('alice') as lease:
             runner = self.start(LOGGED_IN, account_path=lease.profile)
             page = runner.page
@@ -101,7 +112,7 @@ class WindowsRunnerTests(unittest.TestCase):
 
     def test_slow_dashboard_survives_open_timeout_and_idle_without_reload(self):
         local = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.enterContext(patch('boss_service.browser.windows_runner.local_data_root', return_value=local))
+        self.enterContext(patch('boss_service.browser.paths.local_data_root', return_value=local))
         with account_profile('alice') as lease:
             runner = self.start(LOGGED_IN, account_path=lease.profile)
             page = runner.page
@@ -162,13 +173,13 @@ class WindowsRunnerTests(unittest.TestCase):
 
     def test_fixed_account_reopens_native_storage_without_importing_legacy_archive(self):
         local = Path(self.enterContext(TemporaryDirectory())).resolve()
-        with patch('boss_service.browser.windows_runner.local_data_root', return_value=local):
+        with patch('boss_service.browser.paths.local_data_root', return_value=local):
             legacy = local / 'profile.dpapi'
             legacy.write_bytes(b'unrelated legacy archive')
             seen = []
             for alias in ('alice', 'bob', 'alice'):
                 with account_profile(alias) as lease:
-                    runner = WindowsPlaywrightRunner.start_fixture(LOGGED_IN, account_path=lease.profile)
+                    runner = WindowsCdpRunner.start_fixture(LOGGED_IN, account_path=lease.profile)
                     try:
                         runner.open_login()
                         workbench = Workbench(runner)
@@ -190,10 +201,60 @@ class WindowsRunnerTests(unittest.TestCase):
             self.assertEqual(seen[2], (seen[0][0], 'alice-only', 'alice-only'))
             self.assertEqual(legacy.read_bytes(), b'unrelated legacy archive')
 
+    def test_session_only_cookie_persists_and_restored_account_keeps_one_page(self):
+        local = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch('boss_service.browser.paths.local_data_root', return_value=local))
+        with account_profile('alice') as lease:
+            runner = WindowsCdpRunner.start_fixture(LOGGED_IN, account_path=lease.profile)
+            try:
+                runner.open_login()
+                runner.context.add_cookies([{
+                    'name': 'fixture-session-only', 'value': 'session-only', 'domain': 'www.zhipin.com',
+                    'path': '/', 'secure': True, 'httpOnly': True,
+                }])
+            finally:
+                self.assertTrue(runner.close())
+                lease.confirm_stopped()
+        with account_profile('alice') as lease:
+            runner = WindowsCdpRunner.start_fixture(LOGGED_IN, account_path=lease.profile)
+            try:
+                cookies = {cookie['name']: cookie['value'] for cookie in runner.context.cookies()}
+                self.assertEqual(cookies.get('fixture-session-only'), 'session-only')
+                self.assertEqual(runner.context.pages, [runner.page])
+            finally:
+                self.assertTrue(runner.close())
+                lease.confirm_stopped()
+
+    def test_live_checkpoint_persists_session_cookie_before_window_close(self):
+        local = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch('boss_service.browser.paths.local_data_root', return_value=local))
+        with account_profile('alice') as lease:
+            runner = WindowsCdpRunner.start_fixture(LOGGED_IN, account_path=lease.profile)
+            try:
+                runner._lazy = True
+                if runner._browser_conn is None:
+                    runner._browser_conn = CdpConnection(runner._browser_ws)
+                runner.context.add_cookies([{
+                    'name': 'fixture-live-session', 'value': 'before-close', 'domain': 'www.zhipin.com',
+                    'path': '/', 'secure': True, 'httpOnly': True,
+                }])
+                self.assertFalse((lease.profile.parent / 'session-cookies.dpapi').exists())
+                self.assertTrue(runner.wait_for_input())
+                archive = lease.profile.parent / 'session-cookies.dpapi'
+                self.assertTrue(archive.is_file())
+                import base64
+                raw = local_profile.protect(archive.read_bytes(), decrypt=True).decode('ascii')
+                cookies = json.loads(base64.b64decode(raw).decode('utf-8'))
+                self.assertIn('fixture-live-session', {cookie['name'] for cookie in cookies})
+                self.assertTrue(runner.is_alive())
+            finally:
+                self.assertTrue(runner.close())
+                lease.confirm_stopped()
+
     def test_workbench_fails_closed_on_blank_and_reuses_browser_for_job_operations(self):
         local = Path(self.enterContext(TemporaryDirectory())).resolve()
-        with patch('boss_service.browser.windows_runner.local_data_root', return_value=local), account_profile('alice') as lease:
-            runner = WindowsPlaywrightRunner.start_fixture(LOGGED_IN, account_path=lease.profile)
+        with patch('boss_service.browser.paths.local_data_root', return_value=local), account_profile('alice') as lease:
+            runner = WindowsCdpRunner.start_fixture(LOGGED_IN, account_path=lease.profile)
             try:
                 store = AccountStore(local)
                 workbench = Workbench(runner, account='alice', store=store)
@@ -244,7 +305,7 @@ class WindowsRunnerTests(unittest.TestCase):
                                     'domain': 'www.zhipin.com', 'path': '/', 'secure': True,
                                     'httpOnly': True, 'expires': time.time() + 600}])
         def independent_profile():
-            second = WindowsPlaywrightRunner.start_fixture(FIXTURE)
+            second = WindowsCdpRunner.start_fixture(FIXTURE)
             try:
                 return second.profile, second.page.evaluate("localStorage.getItem('fixture-session')")
             finally:
@@ -276,7 +337,7 @@ class WindowsRunnerTests(unittest.TestCase):
         runner = self.start()
         with self.assertRaisesRegex(AgentError, 'DESKTOP_SESSION_PURPOSE_INVALID'):
             runner.publication_context()
-        from playwright.sync_api import Error
+        from boss_service.browser.cdp import BrowserError as Error
         with self.assertRaisesRegex(Error, 'ERR_FAILED'):
             runner.page.goto('https://example.invalid/')
         with self.assertRaises(AgentError):

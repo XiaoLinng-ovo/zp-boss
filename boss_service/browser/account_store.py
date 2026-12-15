@@ -32,7 +32,7 @@ class AccountRecord:
 
 class AccountStore:
     def __init__(self, root=None):
-        from .windows_runner import local_data_root
+        from .paths import local_data_root
 
         self.root = local_data_root() if root is None else Path(root)
         if _is_reparse_point(self.root) or not self.root.is_dir():

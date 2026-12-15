@@ -4,9 +4,9 @@
 >
 > 日期：2026-12-14
 >
-> 实现状态：Windows 原生独立工作台、按账号复用 profile、本机 FastAPI 和本地 SQLite 发布防重已实现。不接入主系统；以下涉及跨系统会话、多租户权限和接入流程的内容保留为历史设计草案，不能作为已实现的 HTTP 契约。当前路由和启动命令以 [独立服务 README](../apps/boss-service/README.md#独立本机-fastapi) 为准。
+> 实现状态：Windows 原生独立工作台、按账号复用 profile、本机 FastAPI 和本地 SQLite 发布防重已实现。不接入主系统；以下涉及跨系统会话、多租户权限和接入流程的内容保留为历史设计草案，不能作为已实现的 HTTP 契约。当前路由和启动命令以 [独立服务 README](README.md#独立本机-fastapi) 为准。
 >
-> 在线验收边界：用空白测试 profile 直接访问招聘入口已收到 HTTP 200，最终停留在 BOSS 域名下的页面，登录核验正确返回未登录。真实账号扫码或短信、关闭重开后的会话有效性、真实职位提交和生产出口控制仍待单独验收。
+> 在线验收边界：用空白测试 profile 直接访问招聘入口已收到 HTTP 200，最终停留在 BOSS 域名下的页面，登录核验正确返回未登录；普通 Chrome 登录页无 page CDP 时保持稳定，会话 Cookie 快照/恢复已通过本地浏览器与 DPAPI 测试。真实账号扫码或短信、关闭重开后的平台会话有效性、真实职位提交和生产出口控制仍待单独验收。
 
 ## 1. 目标
 
@@ -29,7 +29,7 @@
 | --- | --- | --- |
 | `publication.py`、`publication_details.py` | 提取字段校验、表单回读、确认摘要和单次提交规则；让浏览器适配层执行页面操作 | 社招、校招、实习、兼职四类岗位；字段不符不出确认摘要 |
 | `profile.py`、`protocol.py`、`session.py` | 提取归档校验、会话生命周期和输入约束；旧 IPC 格式不作为新 HTTP 契约 | 登录态导入导出、会话失效、跨连接拒绝 |
-| `playwright_form.py` | 复用可移植的 DOM 定位与表单读写，在 Windows 上重新验证 | 唯一控件、字段回读、最终提交不在填表流程发生 |
+| `browser_form.py` | 通过普通 Chrome + CDP 执行 DOM 定位、表单读写与回读 | 唯一控件、字段回读、最终提交不在填表流程发生 |
 | `sms_login.py`、`publication_inspection.py` | 保留短信登录和只读核对行为，替换依赖 `accessibility.py` 的 Linux 交互；扫码截图及身份识别也重新验证 | Windows 真实扫码、短信和只读核对；同名职位不判定成功 |
 | `linux_backend.py`、`playwright_browser.py` 的进程管理、Docker 入口、Node broker | 不迁移 Linux/X11、GLib、`/proc` 和容器编排，用独立 Windows runner 替换 | 关闭、崩溃、重启时正确回收独占浏览器进程 |
 | `ChannelLoginService`、`ChannelPublicationExecutionService` | 保留在招聘平台 | 连接归属、归档加密、审批、审计与任务状态不随执行器迁移 |
@@ -88,7 +88,7 @@ BOSS 服务只负责执行能力：
 FastAPI 只作为跨项目控制面，不承载浏览器业务逻辑本身：
 
 - Python 侧可复用现有校验、归档和可移植的页面逻辑；依赖 Linux 的部分按第 1.1 节替换；
-- Windows 原生 Playwright 和 Chromium 进程管理放在同一个服务进程体系内；
+- Windows 原生 Chrome 与 CDP 进程管理放在同一个服务进程体系内；
 - 招聘平台只依赖 OpenAPI/JSON 契约，不依赖 Python 包或 Node 模块；
 - 后续可以将 FastAPI 服务独立部署、单独升级和单独验收。
 
@@ -116,7 +116,7 @@ apps/boss-service/
       publication_workflow.py
       profile_adapter.py
     browser/
-      windows_runner.py      # Windows Playwright runner
+      cdp_runner.py          # Windows Chrome + CDP runner
       process_tree.py         # Job Object / 进程回收
       network_policy.py
     store/
@@ -230,7 +230,7 @@ Content-Type: application/json
 
 ### 6.3 Profile
 
-独立验收使用 [Windows 本地入口](../apps/boss-service/README.md#windows-本地验收)。运行时以账号别名定位固定 profile：`%LOCALAPPDATA%\SmartRecruit-Boss\accounts\<alias>\browser-profile`，账号锁和异常恢复标记均位于同一账号目录。正常重启直接复用该 profile；不会自动导入旧归档或把多个账号合并。`backup-and-exit` 仅在浏览器正常关闭后、释放账号锁前生成按当前 Windows 用户 DPAPI 加密的备份文件。只有显式备份受此加密保护，不代表整个 profile 目录已加密。归档限制沿用现有实现：压缩后不超过 4 MiB、解压后不超过 32 MiB、最多 4096 个文件，只允许白名单路径。
+独立验收使用 [Windows 本地入口](README.md#windows-本地验收)。运行时以账号别名定位固定 profile：`%LOCALAPPDATA%\SmartRecruit-Boss-Standalone\SmartRecruit-Boss\accounts\<alias>\browser-profile`，账号锁和异常恢复标记均位于同一账号目录。正常重启直接复用该 profile；不会自动导入旧归档或把多个账号合并。`backup-and-exit` 仅在浏览器正常关闭后、释放账号锁前生成按当前 Windows 用户 DPAPI 加密的备份文件。只有显式备份受此加密保护，不代表整个 profile 目录已加密。归档限制沿用现有实现：压缩后不超过 4 MiB、解压后不超过 32 MiB、最多 4096 个文件，只允许白名单路径。
 
 阶段 3 拟由服务端将认证调用方、组织、所有者和连接映射到不可由调用方指定的 profile 标识，校验连接 revision，不暴露本地别名或路径。同一账号的操作串行，不因更换 session 而换 profile；关闭操作会话和关闭账号浏览器是不同的生命周期。服务端不得把 profile 内容写入日志或 SQLite。
 
@@ -238,7 +238,7 @@ Content-Type: application/json
 
 2026-12-14 已增加 `AccountStore` 和 `accounts` CLI。账号索引位于独立服务的本机 SQLite，浏览器凭证由每账号独立 profile 持久保存。账号启停与浏览器启动共用跨进程账号锁。`last_ok_at` 记录历史招聘端核验成功，当前页面登录状态由实时核验确定。列表可登记已有 profile，其初始核验记录为空。
 
-借鉴的本地源码为 `boss-recruiter-reference/backend/web/routes/boss_accounts.py` 的每账号 profile、重新登录及招聘端入口，以及 `gemini-web2api-go-reference/internal/app/cookie_pool.go` 的账号元数据和结果记录。招聘端参考使用 DrissionPage 与系统 Chrome，本机现有执行器继续使用 Playwright persistent context。浏览器驱动差异与真实页面退空白的关系仍待在线验证。
+借鉴的本地源码为 `boss-recruiter-reference/backend/web/routes/boss_accounts.py` 的每账号 profile、重新登录及招聘端入口，以及 `gemini-web2api-go-reference/internal/app/cookie_pool.go` 的账号元数据和结果记录。招聘端参考使用 DrissionPage 与系统 Chrome，本机执行器采用普通 Chrome + 原生 CDP，不再依赖 Playwright；登录页阶段不附加 page CDP，以避免触发 BOSS 的反调试回退。
 
 以下接口为后续 FastAPI 草案。主框架通过服务端账号 ID 选择账号，授权调用方、组织和所有者校验仍遵循 6.1。
 
@@ -276,7 +276,7 @@ Content-Type: application/json
 
 #### `GET /ready`
 
-检查 SQLite、账号存储目录、Playwright 浏览器依赖和 Windows runner 是否可用。
+检查 SQLite、账号存储目录、系统 Chrome、CDP/WebSocket 依赖和 Windows runner 是否可用。
 
 ```json
 {
@@ -569,9 +569,9 @@ created
 
 ### 9.1 浏览器
 
-- 使用 Windows Playwright 管理独立 persistent context；
+- 使用 Windows Chrome + CDP 管理独立 persistent profile；
 - 每个账号使用独立 persistent profile，不能使用用户默认 Chrome profile；同一账号通过文件锁只允许一个 runner；
-- 默认使用 Playwright 固定版本 Chromium；系统 Chrome 仅作为经过验收的备选；
+- 使用系统安装的 Chrome；不再依赖 Playwright Chromium；
 - 固定窗口尺寸 1280x800，统一输出 JPEG；
 - 关闭 CDP、远程调试端口、VNC 和公共浏览器控制端口；
 - 禁止调用方传入任意启动参数或网址。
@@ -587,7 +587,7 @@ created
 
 ### 9.3 网络策略
 
-Playwright 请求拦截只作为附加防护。Windows 执行账户的浏览器子进程必须通过受控出口，禁止直连绕过；出口校验域名、DNS 解析目标、重定向及 WebSocket，阻断本机、内网、链路本地和云元数据地址。验收覆盖代理绕过和 service worker 发出的请求。以下是待实测收敛的域名清单：
+CDP 页面来源和 URL 校验作为基础防护；Windows 执行账户的浏览器子进程仍须通过受控出口，禁止直连绕过；出口校验域名、DNS 解析目标、重定向及 WebSocket，阻断本机、内网、链路本地和云元数据地址。验收覆盖代理绕过和 service worker 发出的请求。以下是待实测收敛的域名清单：
 
 - `www.zhipin.com` / `zhipin.com`；
 - `zpstatic.com`；
@@ -603,7 +603,6 @@ WebSocket 也要做域名白名单。服务端不允许用户通过请求参数�
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\playwright.exe install chromium
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 4020
 ```
 
@@ -667,7 +666,7 @@ SQLite 只记录服务自己的执行状态。主项目仍在自己的 PostgreSQ
 
 按第 1.1 节保留可移植的领域规则和 fixture，浏览器交互通过窄接口替换。在独立目录交付 Python 包和可单独运行的回归测试；不引入 Docker、X11、Node broker、FastAPI 或主系统数据库依赖。退出条件是核心测试不启动容器和招聘系统即可运行，原 Docker 执行器不变。
 
-交付位置：[独立 BOSS 核心包及功能审查](../apps/boss-service/README.md)。离线测试包含可选的新旧 mock 差分；浏览器和进程边界以 `ports.py` 表达，不提供实际 Windows 实现。内部 `DesktopSession.handle()` 不作为下文 HTTP `/v1` 契约，也不提供跨会话持久防重。
+交付位置：[独立 BOSS 核心包及功能审查](README.md)。离线测试包含可选的新旧 mock 差分；浏览器和进程边界以 `ports.py` 表达，不提供实际 Windows 实现。内部 `DesktopSession.handle()` 不作为下文 HTTP `/v1` 契约，也不提供跨会话持久防重。
 
 ### 阶段 2：完善和独立验收 Windows 能力
 
@@ -724,7 +723,7 @@ SQLite 只记录服务自己的执行状态。主项目仍在自己的 PostgreSQ
 ## 14. 风险和未决事项
 
 1. **BOSS 页面变化**：DOM、登录流程和发布字段可能变化，必须保留唯一定位、回读和暂停策略。
-2. **Windows 浏览器差异**：需要实际验收系统 Chrome 与 Playwright Chromium；默认不复用用户正在使用的 Chrome profile。
+2. **Windows 浏览器差异**：需要实际验收系统 Chrome 与原生 CDP；默认不复用用户正在使用的 Chrome profile。
 3. **登录态迁移**：Linux 容器 profile 不能保证直接恢复到 Windows；首次切换建议重新扫码，当前工作台不会导入旧 profile。
 4. **安全边界**：Windows 本机服务不能获得“容器级隔离”；必须使用低权限服务账户、独立 profile、Job Object、网络 allowlist 和本机 token。
 5. **发布不确定性**：提交后无响应不能推断失败，必须维持 `unknown` 并人工核对。

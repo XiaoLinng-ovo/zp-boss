@@ -1,5 +1,6 @@
 """Interactive owner of one persistent account browser."""
 from contextlib import contextmanager
+from functools import wraps
 import json
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -15,7 +16,18 @@ from ..session import DesktopSession, Purpose
 from .account_profile import account_profile
 from .account_store import AccountStore
 from .local_profile import save_archive
-from .windows_runner import WindowsPlaywrightRunner
+from .cdp_runner import WindowsCdpRunner
+
+
+def _records_errors(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except AgentError as error:
+            self.record_failure(error)
+            raise
+    return wrapped
 
 
 class Workbench:
@@ -29,14 +41,26 @@ class Workbench:
         self.sms = None
         self.assignment = {k: str(uuid4()) for k in ('organizationId', 'ownerUserId', 'connectionId')}
 
+    def record_failure(self, error):
+        if self.record_result is None or getattr(error, '_account_recorded', False):
+            return
+        self.record_result(ok=False, error=error.code)
+        try:
+            error._account_recorded = True
+        except Exception:
+            pass
+
+    def record_code(self, code):
+        if self.record_result is not None:
+            self.record_result(ok=False, error=code)
+
     def track(self, operation, *, verifies=False):
         try:
             result = operation()
         except AgentError as error:
             self.identity = None
             self.cancel_publication()
-            if self.record_result is not None:
-                self.record_result(ok=False, error=error.code)
+            self.record_failure(error)
             raise
         if verifies and self.record_result is not None:
             self.record_result(ok=True)
@@ -54,6 +78,7 @@ class Workbench:
 
         return self.track(check, verifies=True)
 
+    @_records_errors
     def command(self, line):
         name, _, argument = line.strip().partition(' ')
         argument = argument.strip()
@@ -65,6 +90,8 @@ class Workbench:
                 return '当前已显示 BOSS 招聘端，无需重新扫码。可输入 verify 核验。'
             if state == 'needs_attention':
                 return 'BOSS 需要人工处理。请在当前窗口按平台提示操作，然后核验登录。'
+            if getattr(self.runner, '_lazy', False) is True:
+                return 'BOSS 登录页已打开。请在独立浏览器完成登录，然后输入 verify 核验。'
             return '登录控件已稳定显示。请在独立浏览器完成登录，然后输入 verify 核验。'
         if name == 'status' and not argument:
             return self.runner.page_state()
@@ -117,6 +144,7 @@ class Workbench:
             return self.prepare(json.loads(data.decode('utf-8-sig')), str(uuid4()), verified=True)
         return self.inspect(argument)
 
+    @_records_errors
     def list_jobs(self):
         self.require_confirmed_login()
         self.cancel_publication()
@@ -124,6 +152,7 @@ class Workbench:
             self.runner.open_job_management()
             return {'state': 'ready', 'scope': 'visible_page', **self.runner.read_job_rows_stable()}
 
+    @_records_errors
     def inspect(self, title, *, require_identity=True):
         if require_identity:
             self.require_confirmed_login()
@@ -146,6 +175,7 @@ class Workbench:
             self.pending_session.close()
         self.pending_session = self.pending_id = self.pending_content = self.pending_result = None
 
+    @_records_errors
     def publication(self, publication_id):
         uuid_string(publication_id)
         self.expire_confirmation()
@@ -163,6 +193,7 @@ class Workbench:
             if pending is None or time.monotonic() >= pending[2]:
                 self.cancel_publication()
 
+    @_records_errors
     def prepare(self, content, publication_id, *, verified=False, distinct_execution=False, deadline=None):
         uuid_string(publication_id)
         self.expire_confirmation()
@@ -197,8 +228,11 @@ class Workbench:
             self.pending_content, self.pending_result = content_digest, result
         else:
             session.close()
+            if result.get('state') == 'needs_attention':
+                self.record_code('BOSS_PUBLICATION_NEEDS_ATTENTION')
         return dict(result, publicationId=publication_id)
 
+    @_records_errors
     def submit(self, publication_id, proof, *, permitted=lambda: True):
         uuid_string(publication_id)
         if self.store is None:
@@ -228,10 +262,15 @@ class Workbench:
                                          'command': {'kind': 'submit', 'digest': proof}})
             if reserved:
                 self.store.finish_publication(self.account, publication_id, result['state'])
+            if result.get('state') == 'needs_attention':
+                self.record_code('BOSS_PUBLICATION_NEEDS_ATTENTION')
+            elif result.get('state') == 'unknown':
+                self.record_code('BOSS_PUBLICATION_UNKNOWN')
             return dict(result, publicationId=publication_id)
         finally:
             self.cancel_publication()
 
+    @_records_errors
     def login_action(self, command):
         from ..sms_login import BossSmsLogin
         parsed = action(command)
@@ -275,7 +314,7 @@ def account_browser(store, key, *, recover=False):
             store.mark_result(key, **result)
 
         try:
-            runner = WindowsPlaywrightRunner.start_account(lease)
+            runner = WindowsCdpRunner.start_account(lease)
         except AgentError as error:
             record(ok=False, error=error.code)
             raise

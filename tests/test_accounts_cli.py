@@ -27,11 +27,11 @@ class AccountsCliTests(unittest.TestCase):
         created = self.cli('accounts', 'add', '--account', 'alice', '--label', '招聘 A')
         self.assertEqual(created.returncode, 0, created.stderr)
         self.assertEqual(json.loads(created.stdout)['worker_state'], 'not_started')
-        root = Path(self.local) / 'SmartRecruit-Boss'
+        root = Path(self.local) / 'SmartRecruit-Boss-Standalone' / 'SmartRecruit-Boss'
         self.assertFalse((root / 'accounts').exists())
         disabled = self.cli('accounts', 'disable', '--account', 'alice')
         self.assertEqual(disabled.returncode, 0, disabled.stderr)
-        with patch('boss_service.browser.workbench.WindowsPlaywrightRunner.start_account') as launch:
+        with patch('boss_service.browser.workbench.WindowsCdpRunner.start_account') as launch:
             with self.assertRaisesRegex(AgentError, 'BOSS_ACCOUNT_DISABLED'):
                 with account_browser(AccountStore(), 'alice'):
                     self.fail('disabled browser started')
@@ -53,7 +53,7 @@ class AccountsCliTests(unittest.TestCase):
     def test_start_failure_keeps_recovery_marker_and_records_error(self):
         store = AccountStore()
         failure = AgentError('BOSS_BROWSER_START_FAILED')
-        with patch('boss_service.browser.workbench.WindowsPlaywrightRunner.start_account', side_effect=failure):
+        with patch('boss_service.browser.workbench.WindowsCdpRunner.start_account', side_effect=failure):
             with self.assertRaisesRegex(AgentError, failure.code):
                 with account_browser(store, 'alice'):
                     self.fail('failed browser yielded')

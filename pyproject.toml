@@ -14,7 +14,7 @@ dependencies = []
 boss-service-api = "boss_service.local_api:main"
 
 [project.optional-dependencies]
-windows = ["playwright>=1.48,<2", "psutil>=6,<8"]
+windows = ["websockets>=12,<18", "psutil>=6,<8"]
 api = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1"]
 test = ["httpx>=0.27,<1"]
 
