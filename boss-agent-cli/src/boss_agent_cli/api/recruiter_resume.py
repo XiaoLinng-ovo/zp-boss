@@ -252,8 +252,10 @@ def attachment_params(message: dict[str, Any]) -> dict[str, str]:
 	return params
 
 
-def save_resume(response: httpx.Response, output: Path) -> dict[str, Any]:
+def save_resume(response: httpx.Response, output: Path | None = None, *, output_dir: Path | None = None) -> dict[str, Any]:
 	"""限制大小、识别文件格式，再以私有权限排他创建文件，不覆盖旧文件。"""
+	if (output is None) == (output_dir is None):
+		raise ResumeValidationError("save_resume 必须且只能指定 output 或 output_dir")
 	if response.status_code in (401, 403):
 		raise AuthRequired("附件下载认证失败，请重新登录后核对附件权限")
 	if response.status_code != 200:
@@ -281,10 +283,15 @@ def save_resume(response: httpx.Response, output: Path) -> dict[str, Any]:
 			pass
 	if not suffixes:
 		raise ResumeValidationError("响应不是支持的 PDF、Word 或图片附件，不保存登录页或错误内容")
-	if output.suffix.lower() not in suffixes:
-		raise ResumeValidationError(f"文件内容与输出扩展名不符，请使用 {suffixes[0]}")
+	if output is not None:
+		target = output
+		if target.suffix.lower() not in suffixes:
+			raise ResumeValidationError(f"文件内容与输出扩展名不符，请使用 {suffixes[0]}")
+	else:
+		assert output_dir is not None
+		target = output_dir / f"resume.{suffixes[0][1:]}"
 	# 不使用服务端文件名；排他创建避免覆盖，也兼容不支持硬链接的文件系统。
-	fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+	fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 	try:
 		try:
 			with open(fd, "wb", closefd=False) as stream:
@@ -293,6 +300,6 @@ def save_resume(response: httpx.Response, output: Path) -> dict[str, Any]:
 			os.close(fd)
 	except BaseException:
 		# 关闭句柄后删除本次创建的未完成文件，兼容 Windows。
-		output.unlink(missing_ok=True)
+		target.unlink(missing_ok=True)
 		raise
-	return {"path": str(output.absolute()), "bytes": len(content), "format": suffixes[0][1:]}
+	return {"path": str(target.absolute()), "bytes": len(content), "format": suffixes[0][1:]}

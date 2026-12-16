@@ -7,6 +7,7 @@ Endpoints sourced from newboss/boss-cli project (confirmed via reverse engineeri
 import atexit
 import json
 import re
+import stat
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -1949,19 +1950,32 @@ class BossRecruiterClient(_BaseHttpClient):
 			follow_redirects=False,
 		)
 
-	def download_resume_by_friend(self, friend_id: int, message_id: int, output: Path) -> dict[str, Any]:
+	def download_resume_by_friend(
+		self, friend_id: int, message_id: int, output: Path | None = None, *, output_dir: Path | None = None
+	) -> dict[str, Any]:
 		"""下载已收到的指定附件；不自动同意请求，不返回临时下载凭据。"""
 		if friend_id <= 0 or message_id <= 0:
 			raise ResumeValidationError("friend_id 和 message_id 必须为正整数")
-		# 不用 exists()/is_symlink()：3.14 起它们把权限等 OSError 吞成 False，
-		# 「存在但读不到」的目标会绕过覆盖保护，先发出四个平台请求才在写入阶段
-		# 失败（Issue #2083）。只有 FileNotFoundError 算缺失，其余元数据错误上抛。
-		try:
-			output.lstat()
-		except FileNotFoundError:
-			pass
+		if (output is None) == (output_dir is None):
+			raise ResumeValidationError("必须且只能指定 output 或 output_dir")
+		if output is not None:
+			# 不用 exists()/is_symlink()：3.14 起它们把权限等 OSError 吞成 False，
+			# 「存在但读不到」的目标会绕过覆盖保护，先发出四个平台请求才在写入阶段
+			# 失败（Issue #2083）。只有 FileNotFoundError 算缺失，其余元数据错误上抛。
+			try:
+				output.lstat()
+			except FileNotFoundError:
+				pass
+			else:
+				raise FileExistsError("输出文件已存在，不会覆盖")
 		else:
-			raise FileExistsError("输出文件已存在，不会覆盖")
+			assert output_dir is not None
+			try:
+				mode = output_dir.lstat().st_mode
+			except FileNotFoundError as exc:
+				raise ResumeValidationError("输出目录不存在") from exc
+			if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+				raise ResumeValidationError("输出目录必须是普通目录，不能是符号链接或文件")
 		history = self.chat_history(friend_id, count=100, max_msg_id=message_id + 1, retry=False)
 		if not is_platform_success_code(history.get("code")):
 			return history
@@ -2006,7 +2020,7 @@ class BossRecruiterClient(_BaseHttpClient):
 						if budget is not None:
 							budget.cooldown(max(10.0, retry_after_seconds(response.headers.get("retry-after")) or 0.0))
 						return {"code": ep.CODE_RATE_LIMITED, "message": "附件下载请求频率受限", "zpData": {}}
-					file_data = save_resume(response, output)
+					file_data = save_resume(response, output, output_dir=output_dir)
 			finally:
 				self._throttle.mark()
 		return {"code": 0, "zpData": file_data}

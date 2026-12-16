@@ -210,7 +210,9 @@ class RecruiterPlatform(ABC):
 		"""获取交换内容。"""
 		raise NotImplementedError(f"{self.name} does not implement exchange_content")
 
-	def download_resume_by_friend(self, friend_id: int, message_id: int, output: Path) -> dict[str, Any]:
+	def download_resume_by_friend(
+		self, friend_id: int, message_id: int, output: Path | None = None, *, output_dir: Path | None = None
+	) -> dict[str, Any]:
 		"""下载指定候选人已发送且允许访问的附件简历。"""
 		raise NotImplementedError(f"{self.name} does not implement download_resume_by_friend")
 

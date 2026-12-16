@@ -73,7 +73,7 @@ def _confirm_chrome_connection(ctx: click.Context, endpoint: str | None) -> str:
 
 def _reject_conflicting_options(
 	ctx: click.Context, *, cookie_source: str | None, cdp: bool, force: bool, curl_file: TextIO | None,
-	existing_chrome: bool, chrome_cdp_url: str | None, keep_open_on_risk: int,
+	existing_chrome: bool, chrome_cdp_url: str | None, keep_open_on_risk: int, isolated_browser: bool = False,
 ) -> None:
 	"""选项互斥是用法错误，必须在使用任何登录链路前判定。
 
@@ -82,6 +82,25 @@ def _reject_conflicting_options(
 	被藏起来，Agent 还会拿同一组选项重试。
 	"""
 	login_path = boss_command_for_ctx(ctx, "login")
+	if isolated_browser:
+		conflicts = [
+			name for name, enabled in (
+				("--cookie-source", cookie_source is not None),
+				("--cdp", cdp),
+				("--force", force),
+				("--curl-file", curl_file is not None),
+				("--existing-chrome", existing_chrome),
+				("--chrome-cdp-url", chrome_cdp_url is not None),
+			) if enabled
+		]
+		if conflicts:
+			joined = "、".join(conflicts)
+			handle_error_output(
+				ctx, "login", code="INVALID_PARAM", message=f"--isolated-browser 不能与 {joined} 同时使用",
+				recoverable=False,
+				recovery_action=f"去掉 {joined} 后重试；用 {login_path} --help 查看可用组合",
+				hints={"next_actions": [f"{login_path} --help"]},
+			)
 	curl_conflicts = [
 		name for name, enabled in (
 			("--cookie-source", cookie_source is not None),
@@ -141,6 +160,10 @@ def _reject_conflicting_options(
 @click.option("--cookie-source", default=None, help="指定浏览器提取 Cookie（如 chrome/firefox/edge），不指定则自动检测")
 @click.option("--cdp", is_flag=True, default=False, help="强制 CDP 模式（跳过 Cookie 提取，CDP 不可用直接报错）")
 @click.option("--force", is_flag=True, default=False, help="不复用任何既有登录态：跳过本地 Cookie 提取，CDP 下不复用已登录 context 并清掉目标平台 cookie 后重新登录")
+@click.option(
+	"--isolated-browser", is_flag=True, default=False,
+	help="直接启动独立 Patchright 浏览器扫码或手机号登录；不读取本机浏览器 Cookie、不探测 CDP；数据只写入当前 --data-dir",
+)
 @click.option("--ignore-risk-lock", is_flag=True, default=False, help="历史兼容参数，不再跳过 BOSS 本地风控锁；恢复请由用户执行 clean --risk-lock")
 @click.option(
 	"--keep-open-on-risk",
@@ -158,7 +181,7 @@ def _reject_conflicting_options(
 @click.option("--curl-file", type=click.File("r", encoding="utf-8"), default=None, help="从 Copy as cURL (bash) 文件导入 BOSS 登录态；- 表示标准输入")
 @click.pass_context
 def login_cmd(
-	ctx: click.Context, timeout: int, cookie_source: str | None, cdp: bool, force: bool,
+	ctx: click.Context, timeout: int, cookie_source: str | None, cdp: bool, force: bool, isolated_browser: bool,
 	ignore_risk_lock: bool, keep_open_on_risk: int, curl_file: TextIO | None,
 	existing_chrome: bool, chrome_cdp_url: str | None,
 ) -> None:
@@ -171,6 +194,7 @@ def login_cmd(
 	_reject_conflicting_options(
 		ctx, cookie_source=cookie_source, cdp=cdp, force=force, curl_file=curl_file,
 		existing_chrome=existing_chrome, chrome_cdp_url=chrome_cdp_url, keep_open_on_risk=keep_open_on_risk,
+		isolated_browser=isolated_browser,
 	)
 	try:
 		endpoint = None
@@ -192,6 +216,7 @@ def login_cmd(
 				cdp_url=cdp_url,
 				force_cdp=cdp,
 				force_relogin=force,
+				isolated_browser=isolated_browser,
 				ignore_risk_lock=ignore_risk_lock,
 				keep_open_on_risk=keep_open_on_risk,
 			)

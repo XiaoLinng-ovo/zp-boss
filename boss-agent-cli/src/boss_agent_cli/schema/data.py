@@ -58,6 +58,11 @@ SCHEMA_DATA = {
 					"default": False,
 					"description": "不复用任何既有登录态：跳过本地 Cookie 提取，CDP 下不扫描已登录 context 并清掉当前 context 内目标平台域 cookie 后重新登录（其他站点与其他 context 不动）；与 --cdp 正交，不能与 --curl-file / --cookie-source 混用",
 				},
+				"--isolated-browser": {
+					"type": "bool",
+					"default": False,
+					"description": "直接启动独立 Patchright 浏览器扫码或手机号登录；不读取本机浏览器 Cookie、不探测 CDP；数据只写入当前 --data-dir；不能与 --cdp / --force / --cookie-source / --curl-file / --existing-chrome 混用",
+				},
 				"--cookie-source": {
 					"type": "string",
 					"default": None,
@@ -1501,6 +1506,7 @@ SCHEMA_DATA = {
 					"--uid": {"type": "int", "default": None, "description": "已弃用：旧的交换联系方式参数，当前被忽略"},
 					"--gid": {"type": "int", "default": None, "description": "已弃用：旧的交换联系方式参数，当前被忽略"},
 					"--friend-id": {"type": "int", "default": None, "minimum": 1, "description": "候选人 friendId（交换联系方式新路径）"},
+					"--conversation-id": {"type": "int", "default": None, "minimum": 1, "description": "候选人会话 friend_id；从会话读取当前在线简历，需同时提供 --job-id"},
 					"--raw": {"type": "bool", "default": False, "description": "输出原始 API 数据（不解析）"},
 				},
 				"chat": {
@@ -1626,7 +1632,8 @@ SCHEMA_DATA = {
 						"minimum": 1,
 						"description": "已收到的附件消息 mid，不是请求 mid",
 					},
-					"--output": {"type": "string", "required": True, "description": "本地输出文件路径，不覆盖已有文件"},
+					"--output": {"type": "string", "required": False, "description": "本地输出文件路径，不覆盖已有文件；与 --output-dir 二选一"},
+					"--output-dir": {"type": "string", "required": False, "description": "已存在的本地目录；按附件实际格式写入 resume.<扩展名>；与 --output 二选一"},
 				},
 				"jobs": {
 				"description": "管理职位发布。",
@@ -1684,7 +1691,9 @@ SCHEMA_DATA = {
 						},
 					},
 				},
-				"whoami": {},
+				"whoami": {
+					"--binding": {"type": "bool", "default": False, "description": "招聘者侧就绪时返回不泄漏凭据的稳定招聘者/公司绑定标识"},
+				},
 			},
 			"subcommands": {
 				"whoami": "查看当前登录态是否处于招聘者侧；identity 为 1 才算就绪，不切换身份",

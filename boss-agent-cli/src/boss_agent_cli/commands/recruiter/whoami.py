@@ -12,13 +12,17 @@ from boss_agent_cli.display import (
 	handle_output,
 	handle_platform_error_output,
 )
-from boss_agent_cli.services.recruiter_identity import interpret_recruiter_identity
+from boss_agent_cli.services.recruiter_identity import interpret_recruiter_identity, recruiter_binding
 
 
 @click.command("whoami")
+@click.option(
+	"--binding", is_flag=True, default=False,
+	help="招聘者侧就绪时附上不泄漏凭据的稳定招聘者/公司绑定标识，供渠道连接自动绑定使用",
+)
 @click.pass_context
 @handle_auth_errors("recruiter-whoami")
-def whoami_cmd(ctx: click.Context) -> None:
+def whoami_cmd(ctx: click.Context, binding: bool) -> None:
 	"""查看当前登录态是否处于招聘者侧，不切换身份"""
 	data_dir = ctx.obj["data_dir"]
 	logger = ctx.obj["logger"]
@@ -35,8 +39,13 @@ def whoami_cmd(ctx: click.Context) -> None:
 				fallback_message="招聘者身份获取失败",
 			)
 			return
-		record = interpret_recruiter_identity(platform.unwrap_data(result))
-		hints = _hints(ctx, record)
+		payload = platform.unwrap_data(result)
+		record = interpret_recruiter_identity(payload)
+		if binding and record["ready"] is True:
+			identity_binding = recruiter_binding(payload if isinstance(payload, dict) else None)
+			if identity_binding is not None:
+				record["binding"] = identity_binding
+		hints = _hints(ctx, record, include_binding=binding)
 		handle_output(
 			ctx,
 			"recruiter-whoami",
@@ -46,14 +55,17 @@ def whoami_cmd(ctx: click.Context) -> None:
 		)
 
 
-def _hints(ctx: click.Context, record: dict[str, Any]) -> dict[str, list[str]]:
+def _hints(ctx: click.Context, record: dict[str, Any], *, include_binding: bool = False) -> dict[str, list[str]]:
 	if record["ready"] is True:
-		return {
+		hints: dict[str, list[str]] = {
 			"next_actions": [
 				hint_command(ctx, "hr chat"),
 				hint_command(ctx, "hr jobs list"),
 			],
 		}
+		if include_binding and "binding" not in record:
+			hints["operator_actions"] = ["BOSS 未返回可核验的招聘者或公司标识，本次不能自动建立渠道绑定"]
+		return hints
 	retry = hint_command(ctx, "hr whoami")
 	if record["side"] == "candidate" and record["double_identity"] is True:
 		return {

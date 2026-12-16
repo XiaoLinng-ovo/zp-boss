@@ -202,6 +202,7 @@ class AuthManager:
 		cdp_url: str | None = None,
 		force_cdp: bool = False,
 		force_relogin: bool = False,
+		isolated_browser: bool = False,
 		ignore_risk_lock: bool = False,
 		keep_open_on_risk: int = 0,
 	) -> dict[str, Any]:
@@ -231,6 +232,24 @@ class AuthManager:
 		method = "未知"
 		token: dict[str, Any] | None = None
 		reuse_existing = not force_relogin
+
+		if isolated_browser:
+			# Caller owns a fresh per-connection data directory. Keep this path
+			# isolated from shared local browsers and automatic CDP probing.
+			self._check_cdp_login_risk_lock(cdp_url)
+			try:
+				token = login_via_browser(
+					timeout=timeout,
+					platform=self._platform,
+					keep_open_on_risk=keep_open_on_risk,
+				)
+			except PlatformRiskError as error:
+				self._record_cdp_risk_lock(cdp_url, error=error)
+				raise
+			method = "扫码登录"
+			self._store.save(token)
+			self._token = token
+			return {**token, "_method": method}
 
 		if force_cdp:
 			# --cdp 强制模式：跳过 Cookie，CDP 不可用直接抛异常

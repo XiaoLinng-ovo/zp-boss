@@ -1231,7 +1231,9 @@ def _tool_definitions(data: dict[str, Any]) -> list[ToolDefinition]:
 		ToolDefinition(
 			name="boss_hr_whoami",
 			description="招聘者模式：查看当前登录态是否处于招聘者侧。identity 为 1 才算就绪；profile_recruit 只回显，不切换身份",
-			input_schema={"type": "object", "properties": {}, "required": []},
+			input_schema={"type": "object", "properties": {
+				"binding": {"type": "boolean", "default": False, "description": "就绪时返回稳定且不泄漏凭据的招聘者/公司绑定标识"},
+			}, "required": []},
 		),
 		ToolDefinition(
 			name="boss_hr_applications",
@@ -1402,9 +1404,11 @@ def _tool_definitions(data: dict[str, Any]) -> list[ToolDefinition]:
 					"geek_id": {"type": "string", "description": "候选人 encryptGeekId（请求参数 uid）"},
 					"job_id": {"type": "string", "description": "职位 encryptJobId（请求参数 encryptJid）"},
 					"security_id": {"type": "string", "description": "候选人的 security_id"},
+					"conversation_id": {"type": "integer", "minimum": 1, "description": "候选人会话 friend_id；从会话读取在线简历，需与 job_id 搭配"},
 					"raw": {"type": "boolean", "description": "输出原始 API 数据", "default": False},
 				},
-				"required": ["geek_id", "job_id", "security_id"],
+				"required": ["job_id"],
+				"anyOf": [{"required": ["conversation_id"]}, {"required": ["geek_id", "security_id"]}],
 			},
 		),
 		ToolDefinition(
@@ -1542,9 +1546,11 @@ def _tool_definitions(data: dict[str, Any]) -> list[ToolDefinition]:
 				"properties": {
 					"friend_id": {"type": "integer", "minimum": 1, "description": "候选人会话 friend_id"},
 					"message_id": {"type": "integer", "minimum": 1, "description": "已收到附件的消息 mid，不是请求 mid"},
-					"output": {"type": "string", "description": "本地输出文件路径，扩展名必须匹配附件格式"},
+					"output": {"type": "string", "description": "本地输出文件路径，扩展名必须匹配附件格式；与 output_dir 二选一"},
+					"output_dir": {"type": "string", "description": "已存在的本地目录；按实际格式写入 resume.<扩展名>；与 output 二选一"},
 				},
-				"required": ["friend_id", "message_id", "output"],
+				"required": ["friend_id", "message_id"],
+				"anyOf": [{"required": ["output"]}, {"required": ["output_dir"]}],
 			},
 		),
 		ToolDefinition(

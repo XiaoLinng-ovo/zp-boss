@@ -1180,7 +1180,10 @@ def invocation_plan(tool_name: str, arguments: dict[str, Any]) -> InvocationPlan
 		route = ('hr', 'whoami',)
 
 		def render_tail() -> list[str]:
-			return ([*route])[len(route):]
+			args = [*route]
+			if arguments.get("binding") is True:
+				args.append("--binding")
+			return args[len(route):]
 
 		return InvocationPlan(route, render_tail)
 
@@ -1273,6 +1276,11 @@ def invocation_plan(tool_name: str, arguments: dict[str, Any]) -> InvocationPlan
 		route = ('hr', 'resume',)
 
 		def render_tail() -> list[str]:
+			if arguments.get("conversation_id") is not None:
+				args = [*route, "--job-id", str(arguments["job_id"]), "--conversation-id", str(arguments["conversation_id"])]
+				if arguments.get("raw"):
+					args.append("--raw")
+				return args[len(route):]
 			args = [*route, arguments["geek_id"], "--job-id", str(arguments["job_id"]), "--security-id", str(arguments["security_id"])]
 			if arguments.get("raw"):
 				args.append("--raw")
@@ -1325,10 +1333,12 @@ def invocation_plan(tool_name: str, arguments: dict[str, Any]) -> InvocationPlan
 		route = ('hr', 'download-resume',)
 
 		def render_tail() -> list[str]:
-			return (_literal_positionals(
-				[*route, str(arguments["friend_id"]), "--message-id", str(arguments["message_id"]), "--output", str(arguments["output"])],
-				start=2,
-			))[len(route):]
+			args = [*route, str(arguments["friend_id"]), "--message-id", str(arguments["message_id"])]
+			if arguments.get("output") is not None:
+				args.extend(["--output", str(arguments["output"])])
+			if arguments.get("output_dir") is not None:
+				args.extend(["--output-dir", str(arguments["output_dir"])])
+			return (_literal_positionals(args, start=2))[len(route):]
 
 		return InvocationPlan(route, render_tail)
 

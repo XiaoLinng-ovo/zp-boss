@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 
@@ -30,6 +31,57 @@ def interpret_recruiter_identity(zp_data: dict[str, Any] | None) -> dict[str, An
 		"ready": side == "recruiter",
 		"basis": "user_info.identity",
 	}
+
+
+def recruiter_binding(zp_data: dict[str, Any] | None) -> dict[str, str] | None:
+	"""Return an opaque, stable recruiter/company binding for a recruiter session.
+
+	The raw platform ids never leave this function. Callers only receive SHA-256
+	derived identifiers plus the displayed names, so persisted bindings cannot
+	leak account ids or be confused with nickname-only matches.
+	"""
+	payload = zp_data if isinstance(zp_data, dict) else {}
+	if _identity_side(payload.get("identity")) != 1:
+		return None
+	recruiter_source = _stable_identifier(payload.get("userId")) or _stable_identifier(payload.get("encryptUserId"))
+	company_source = (
+		_stable_identifier(payload.get("encryptComId"))
+		or _stable_identifier(payload.get("companyId"))
+		or _stable_identifier(payload.get("encryptBrandId"))
+	)
+	recruiter_name = _display_label(payload.get("showName")) or _display_label(payload.get("name"))
+	company_name = _display_label(payload.get("brandName")) or _display_label(payload.get("companyName"))
+	if not recruiter_source or not company_source or not recruiter_name or not company_name:
+		return None
+	def digest(value: str) -> str:
+		return hashlib.sha256(value.encode("utf-8")).hexdigest()[:32]
+	return {
+		"recruiterId": f"r_{digest('recruiter:' + recruiter_source)}",
+		"companyId": f"c_{digest('company:' + company_source)}",
+		"recruiterName": recruiter_name,
+		"companyName": company_name,
+	}
+
+
+def _stable_identifier(value: Any) -> str | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int):
+		return str(value) if value > 0 else None
+	if isinstance(value, str):
+		text = value.strip()
+		if text and text != "0" and len(text) <= 512 and not any(ord(char) < 32 or ord(char) == 127 for char in text):
+			return text
+	return None
+
+
+def _display_label(value: Any) -> str | None:
+	if not isinstance(value, str):
+		return None
+	text = value.strip()
+	if not text or len(text) > 140 or any(ord(char) < 32 or ord(char) == 127 for char in text):
+		return None
+	return text
 
 
 def _identity_side(value: Any) -> int | None:

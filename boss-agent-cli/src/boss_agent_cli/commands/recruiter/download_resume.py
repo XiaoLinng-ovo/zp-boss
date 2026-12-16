@@ -1,5 +1,6 @@
 """招聘者 — 下载已收到的附件简历。"""
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -40,22 +41,39 @@ from boss_agent_cli.display import (
 )
 @click.option(
 	"--output",
-	required=True,
+	required=False,
 	type=click.Path(dir_okay=False, path_type=Path),
-	help="本地文件路径，支持 PDF/Word/PNG/JPEG；不覆盖已有文件",
+	help="本地文件路径，支持 PDF/Word/PNG/JPEG；不覆盖已有文件；与 --output-dir 二选一",
+)
+@click.option(
+	"--output-dir",
+	"output_dir",
+	required=False,
+	type=click.Path(file_okay=False, path_type=Path),
+	help="已有本地目录；按实际附件格式写入 resume.<pdf|docx|doc|png|jpg>，与 --output 二选一",
 )
 @click.pass_context
 @handle_auth_errors("recruiter-download-resume")
-def download_resume_cmd(ctx: click.Context, friend_id: int, message_id: int, output: Path) -> None:
+def download_resume_cmd(
+	ctx: click.Context, friend_id: int, message_id: int, output: Path | None, output_dir: Path | None,
+) -> None:
 	"""检查权限后下载指定附件；不自动同意、不索要简历、不发送已读回执。"""
 	if not require_compliance_allowed(ctx, "recruiter-download-resume"):
 		return
 	command = "recruiter-download-resume"
+	if (output is None) == (output_dir is None):
+		handle_error_output(
+			ctx, command, code="INVALID_PARAM",
+			message="必须且只能指定 --output 或 --output-dir 之一",
+			recovery_action="下载到指定文件时用 --output resume.pdf；下载到由调用方管理的目录时用 --output-dir <目录>",
+			hints={"next_actions": [hint_command(ctx, "hr download-resume --help")]},
+		)
+		return
 	# 空 `--output` 经 click.Path 归一成当前目录 `Path(".")`：登录前会先报
 	# AUTH_REQUIRED，登录后又会被客户端的 exists 检查报成「文件已存在」。
 	# 与 chat / export / digest / stats 的空输出契约一致，在取凭据和发请求
 	# 之前按参数错误拒绝（Issue #1672）。
-	if output == Path(".") or not str(output).strip():
+	if output is not None and (output == Path(".") or not str(output).strip()):
 		handle_error_output(
 			ctx,
 			command,
@@ -69,7 +87,7 @@ def download_resume_cmd(ctx: click.Context, friend_id: int, message_id: int, out
 	# preview-check / 附件下载四个请求。扩展名不可能匹配任何附件时，先把
 	# 参数错误暴露出来，而不是等到下载完才发现；内容与扩展名的精确匹配
 	# 仍由 save_resume 判断。
-	if output.suffix.lower() not in SUPPORTED_RESUME_SUFFIXES:
+	if output is not None and output.suffix.lower() not in SUPPORTED_RESUME_SUFFIXES:
 		supported = " / ".join(sorted(SUPPORTED_RESUME_SUFFIXES))
 		handle_error_output(
 			ctx,
@@ -86,18 +104,33 @@ def download_resume_cmd(ctx: click.Context, friend_id: int, message_id: int, out
 	# chat_history / friend_detail / preview-check / 下载四个请求，最后被
 	# save_resume 的 O_EXCL 报成「文件已存在」。与 digest / stats / resume
 	# export 同口径，在取凭据和发请求之前按参数错误拒绝（Issue #1726）。
-	validated = validate_output_path_or_emit(ctx, command, output)
-	if validated is None:
-		return
-	output = Path(validated)
-	# MCP 子进程调用不经 shell，`~` 不会被展开；父目录也可能尚不存在。
-	# 与其他 `-o` 命令一致，先展开并建好父目录；是否覆盖已有文件仍由客户端判断。
-	output = prepare_output_path(output)
+	if output is not None:
+		validated = validate_output_path_or_emit(ctx, command, output)
+		if validated is None:
+			return
+		output = Path(validated)
+		# MCP 子进程调用不经 shell，`~` 不会被展开；父目录也可能尚不存在。
+		# 与其他 `-o` 命令一致，先展开并建好父目录；是否覆盖已有文件仍由客户端判断。
+		output = prepare_output_path(output)
+	else:
+		assert output_dir is not None
+		output_dir = Path(os.path.expanduser(str(output_dir))).resolve()
+		if not output_dir.is_dir():
+			handle_error_output(
+				ctx, command, code="INVALID_PARAM",
+				message="--output-dir 必须是已存在的本地目录",
+				recovery_action="先创建目录，或传入现有目录后重试",
+			)
+			return
 	auth = AuthManager(ctx.obj["data_dir"], logger=ctx.obj["logger"], platform=ctx.obj.get("platform", "zhipin"))
 	with get_recruiter_platform_instance(ctx, auth) as platform:
 		auth.get_token()
 		try:
-			result = platform.download_resume_by_friend(friend_id, message_id, output)
+			if output_dir is not None:
+				result = platform.download_resume_by_friend(friend_id, message_id, output_dir=output_dir)
+			else:
+				assert output is not None
+				result = platform.download_resume_by_friend(friend_id, message_id, output)
 		except ResumeValidationError as exc:
 			chat_cmd = hint_command(ctx, "hr chat")
 			handle_error_output(
@@ -217,14 +250,16 @@ def download_resume_cmd(ctx: click.Context, friend_id: int, message_id: int, out
 			)
 			return
 		next_actions = [hint_command(ctx, f"hr chatmsg {friend_id}")]
+		file_data = platform_data_dict(platform.unwrap_data(result))
+		saved_path = file_data.get("path")
 		handle_output(
 			ctx,
 			command,
-			{"friend_id": friend_id, "message_id": message_id, "downloaded": True, **platform_data_dict(platform.unwrap_data(result))},
+			{"friend_id": friend_id, "message_id": message_id, "downloaded": True, **file_data},
 			render=lambda d: render_action_result(d, title="hr download-resume", next_steps=next_actions),
 			# 附件落盘后没有下一步：Agent 只能自己猜文件在哪、也不会回到会话继续沟通。
 			hints={
 				"next_actions": next_actions,
-				"operator_actions": [f"附件已保存到 {output.resolve()}"],
+				"operator_actions": [f"附件已保存到 {saved_path}" if isinstance(saved_path, str) else "附件已保存"],
 			},
 		)

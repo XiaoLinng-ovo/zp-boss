@@ -52,6 +52,7 @@ PART_TIME_SALARY_UNITS = {"元/时": 1, "元/天": 2, "元/周": 3, "元/月": 4
 PART_TIME_DURATIONS = ("1个月", "2个月", "3个月", "6个月", "长期兼职", "自定义")
 PART_TIME_TIME_MODES = ("不限时间", "按班次", "自定义")
 PART_TIME_SHIFTS = ("早班", "午班", "晚班", "夜班")
+PART_TIME_PERIODS = ("工作日", "周末节假日", "全周轮班", "按单安排时间", "不限时间")
 WEEKDAY_CODES = {"不限": 0, "周一": 1, "周二": 2, "周三": 3, "周四": 4, "周五": 5, "周六": 6, "周日": 7}
 _DAYS_PER_WEEK_ALIASES = {"无要求": 0, "1-2天": 1, "2-3天": 2, "3-4天": 3, "5天及以上": 5}
 _TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):(?:00|15|30|45)$")
@@ -146,9 +147,17 @@ def _normalize_work_day(value: Any) -> str:
 		for name, code in WEEKDAY_CODES.items():
 			if code == value:
 				return name
-	if not isinstance(value, str) or value not in WEEKDAY_CODES:
-		raise JobPublicationError("workDay 必须是 不限、周一至周日 或 0-7")
+	if not isinstance(value, str) or (value not in WEEKDAY_CODES and value not in PART_TIME_PERIODS):
+		raise JobPublicationError("workDay 必须是 不限、周一至周日、兼职工作时间段或 0-7")
 	return value
+
+
+def _normalize_work_period(value: Any) -> str | None:
+	if value in (None, ""):
+		return None
+	if not isinstance(value, str) or value.strip() not in PART_TIME_PERIODS:
+		raise JobPublicationError("workPeriod 必须是 工作日/周末节假日/全周轮班/按单安排时间/不限时间")
+	return value.strip()
 
 def _validate_details(recruitment_type: str, value: Any) -> dict[str, Any] | None:
 	if recruitment_type == "social_full_time":
@@ -185,7 +194,7 @@ def _validate_details(recruitment_type: str, value: Any) -> dict[str, Any] | Non
 		raise JobPublicationError("不支持的 recruitmentType")
 	allowed = {
 		"kind", "settlement", "salaryUnit", "deadline", "duration", "startDate", "endDate",
-		"workDay", "daysPerWeek", "timeMode", "shifts", "startTime", "endTime",
+		"period", "workPeriod", "workDay", "daysPerWeek", "timeMode", "shifts", "startTime", "endTime",
 	}
 	if set(value) - allowed:
 		raise JobPublicationError("part_time details 包含不支持的字段")
@@ -210,7 +219,12 @@ def _validate_details(recruitment_type: str, value: Any) -> dict[str, Any] | Non
 	if duration == "自定义" and (not start_date or not end_date):
 		raise JobPublicationError("duration=自定义 时必须同时提供 startDate 和 endDate")
 	deadline = _date_or_none(value.get("deadline"), "deadline")
+	work_period = _normalize_work_period(value.get("workPeriod", value.get("period")))
 	work_day = _normalize_work_day(value.get("workDay", "不限"))
+	if work_period is not None:
+		if work_day != "不限" and work_day != work_period:
+			raise JobPublicationError("workDay 与 workPeriod 不能指向不同的工作时间段")
+		work_day = _normalize_work_day(work_period)
 	days = _normalize_days_per_week(value.get("daysPerWeek"), allow_zero=True)
 	shifts_raw = value.get("shifts", [])
 	if not isinstance(shifts_raw, list) or any(not isinstance(item, str) or item not in PART_TIME_SHIFTS for item in shifts_raw):
@@ -235,7 +249,7 @@ def _validate_details(recruitment_type: str, value: Any) -> dict[str, Any] | Non
 	else:
 		start_time = None
 		end_time = None
-	return {
+	normalized = {
 		"kind": recruitment_type,
 		"settlement": settlement,
 		"salaryUnit": salary_unit,
@@ -250,6 +264,9 @@ def _validate_details(recruitment_type: str, value: Any) -> dict[str, Any] | Non
 		"startTime": start_time,
 		"endTime": end_time,
 	}
+	if work_period is not None:
+		normalized["workPeriod"] = work_period
+	return normalized
 
 
 def validate_content(value: Any) -> dict[str, Any]:
@@ -577,8 +594,11 @@ def _part_time_internal(content: dict[str, Any], options: Any) -> tuple[dict[str
 				}
 	work_day_items = _items(work_day_group)
 	work_day_item = _choose_label(work_day_items, details["workDay"])
-	if work_day_item is None:
-		work_day_item = next((item for item in work_day_items if str(_item_code(item)) == str(WEEKDAY_CODES[details["workDay"]])), None)
+	weekday_code = WEEKDAY_CODES.get(details["workDay"])
+	if work_day_item is None and weekday_code is not None:
+		work_day_item = next((item for item in work_day_items if str(_item_code(item)) == str(weekday_code)), None)
+	if work_day_item is None and details["workDay"] in ("不限", "不限时间"):
+		work_day_item = next((item for item in work_day_items if "不限" in _item_label(item)), None)
 	if work_day_item is None:
 		return None, {"reason": "平台没有匹配的工作日选项", "workDayOptions": work_day_items}
 	weekly_items = _items(weekly_group)
@@ -652,13 +672,42 @@ def _compact_address(item: dict[str, Any]) -> dict[str, Any]:
 	return {key: item.get(key) for key in keys if item.get(key) not in (None, "")}
 
 
+def _snapshot_address_label(form: dict[str, Any], content: dict[str, Any]) -> str:
+	raw = form.get("relationIdJson")
+	if isinstance(raw, str) and raw:
+		try:
+			items = json.loads(raw)
+		except (TypeError, ValueError):
+			items = []
+		if isinstance(items, list):
+			for item in items:
+				if isinstance(item, dict):
+					label = _address_label(item).strip()
+					if label:
+						return label
+	return str(content.get("location") or "").strip()
+
+
+def _snapshot_salary_unit(content: dict[str, Any]) -> str:
+	kind = content.get("recruitmentType")
+	if kind in ("social_full_time", "campus_graduate"):
+		return "K/月"
+	if kind == "part_time":
+		details = content.get("details")
+		return str(details.get("salaryUnit") or "") if isinstance(details, dict) else ""
+	return "元/天"
+
+
 def _form_snapshot(form: dict[str, Any], content: dict[str, Any]) -> dict[str, Any]:
+	position_category = form.get("positionCategory") or form.get("positionName") or form.get("position") or ""
 	return {
 		"jobType": form.get("jobType"),
 		"title": form.get("positionName"),
 		"description": form.get("description"),
 		"position": form.get("position"),
-		"positionCategory": form.get("positionCategory"),
+		"positionCategory": position_category,
+		"addressLabel": _snapshot_address_label(form, content),
+		"salaryUnit": _snapshot_salary_unit(content),
 		"experience": form.get("experience"),
 		"degree": form.get("degree"),
 		"lowSalary": form.get("lowSalary"),

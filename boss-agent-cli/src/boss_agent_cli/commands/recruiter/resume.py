@@ -2,6 +2,7 @@
 import click
 
 from boss_agent_cli.api.client import PlatformRiskError
+from boss_agent_cli.api.recruiter_resume import ResumeValidationError, resume_friend
 from boss_agent_cli.api.recruiter_client import RecruiterAuthError
 from boss_agent_cli.api.request_budget import RequestBudgetExceeded
 from boss_agent_cli.auth.manager import AuthManager, AuthRequired, TokenRefreshFailed
@@ -31,10 +32,14 @@ from boss_agent_cli.display import (
 @click.option("--uid", default=None, type=int, help="已弃用：旧的交换联系方式参数，当前被忽略；请改用 --friend-id")
 @click.option("--gid", default=None, type=int, help="已弃用：旧的交换联系方式参数，当前被忽略；请改用 --friend-id")
 @click.option("--friend-id", default=None, type=click.IntRange(min=1), help="候选人 friendId（交换联系方式新路径; issue #217）")
+@click.option(
+	"--conversation-id", default=None, type=click.IntRange(min=1),
+	help="候选人会话 friend_id；从会话读取当前在线简历，需同时提供 --job-id",
+)
 @click.option("--raw", "show_raw", is_flag=True, default=False, help="输出原始 API 数据（不解析）")
 @click.pass_context
 @handle_auth_errors("recruiter-resume")
-def resume_cmd(ctx: click.Context, geek_id: str | None, job_id: str, security_id: str | None, exchange_contact: bool, exchange_type: str, uid: int | None, gid: int | None, friend_id: int | None, show_raw: bool) -> None:
+def resume_cmd(ctx: click.Context, geek_id: str | None, job_id: str, security_id: str | None, exchange_contact: bool, exchange_type: str, uid: int | None, gid: int | None, friend_id: int | None, conversation_id: int | None, show_raw: bool) -> None:
 	"""查看候选人简历或请求交换联系方式。
 
 	在线简历的 geek_id 使用候选人 encryptGeekId（请求参数 uid），
@@ -52,9 +57,31 @@ def resume_cmd(ctx: click.Context, geek_id: str | None, job_id: str, security_id
 		"recruiter-resume",
 		action="本次不会查看简历或交换联系方式",
 		operator_note="停止开关打开时不要查看候选人简历或发起联系方式交换",
-		details={"friend_id": friend_id} if friend_id is not None else None,
+		details={"friend_id": friend_id, "conversation_id": conversation_id} if friend_id is not None or conversation_id is not None else None,
 	):
 		return
+	if conversation_id is not None:
+		if exchange_contact:
+			handle_error_output(
+				ctx, "recruiter-resume", code="INVALID_PARAM",
+				message="--conversation-id 仅用于查看在线简历，不能与 --exchange 同时使用",
+				recovery_action="查询会话简历时去掉 --exchange；交换联系方式时改用 --friend-id",
+			)
+			return
+		if geek_id or security_id:
+			handle_error_output(
+				ctx, "recruiter-resume", code="INVALID_PARAM",
+				message="--conversation-id 不能与 geek_id 或 --security-id 同时使用",
+				recovery_action="只传 --conversation-id 和 --job-id，或去掉 --conversation-id 后手动传简历标识",
+			)
+			return
+		if not job_id.strip():
+			handle_error_output(
+				ctx, "recruiter-resume", code="INVALID_PARAM",
+				message="使用 --conversation-id 查看简历时必须同时提供 --job-id",
+				recovery_action="补上该会话对应职位的 --job-id 后重试",
+			)
+			return
 
 	# view_geek 把这些标识原样拼进 httpx 查询参数：不可编码的字符会在发送
 	# 阶段失败，入口先按参数错误拒绝（Issue #2533）。
@@ -68,6 +95,38 @@ def resume_cmd(ctx: click.Context, geek_id: str | None, job_id: str, security_id
 
 	auth = AuthManager(data_dir, logger=logger, platform=ctx.obj.get("platform", "zhipin"))
 	with get_recruiter_platform_instance(ctx, auth) as platform:
+		if conversation_id is not None:
+			friends_result = platform.friend_detail([conversation_id], retry=False)
+			if not platform.is_success(friends_result):
+				handle_platform_error_output(
+					ctx, "recruiter-resume", platform, friends_result,
+					fallback_message="读取候选会话失败", read_only_operation=True,
+				)
+				return
+			try:
+				friend = resume_friend(platform.unwrap_data(friends_result), conversation_id)
+			except ResumeValidationError as exc:
+				handle_error_output(
+					ctx, "recruiter-resume", code="INVALID_PARAM", message=str(exc),
+					recovery_action="刷新 hr applications 或 hr chat 后重新选择该会话",
+				)
+				return
+			resolved_geek = ""
+			for key in ("encryptUid", "encryptGeekId", "encryptUserId"):
+				value = friend.get(key)
+				if isinstance(value, str) and value.strip():
+					resolved_geek = value.strip()
+					break
+			resolved_security = friend.get("securityId")
+			if not resolved_geek or not isinstance(resolved_security, str) or not resolved_security.strip():
+				handle_error_output(
+					ctx, "recruiter-resume", code="INVALID_PARAM",
+					message="BOSS 未返回该会话的在线简历凭据，无法安全读取",
+					recovery_action="在 BOSS 官方页面核对该候选人当前在线简历是否可见，或改用候选人列表中的 hr resume 参数",
+				)
+				return
+			geek_id = resolved_geek
+			security_id = resolved_security.strip()
 		if exchange_contact:
 			# issue #217 修复路径：只要 friend_id 即可，不再要求占位 geek_id。
 			# 旧的 uid/gid/jobId 路径已 121 弃用，保留参数仅作过渡兼容。

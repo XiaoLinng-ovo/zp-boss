@@ -300,7 +300,11 @@ class BossRecruiterPlatform(RecruiterPlatform):
 	def exchange_content(self, uid: int) -> dict[str, Any]:
 		return self._client.exchange_content(uid)
 
-	def download_resume_by_friend(self, friend_id: int, message_id: int, output: Path) -> dict[str, Any]:
+	def download_resume_by_friend(
+		self, friend_id: int, message_id: int, output: Path | None = None, *, output_dir: Path | None = None
+	) -> dict[str, Any]:
+		if output_dir is not None:
+			return self._client.download_resume_by_friend(friend_id, message_id, output, output_dir=output_dir)
 		return self._client.download_resume_by_friend(friend_id, message_id, output)
 
 	# ── 面试 ──────────────────────────────────────────────

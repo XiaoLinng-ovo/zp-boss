@@ -420,3 +420,41 @@ def test_cli_prepare_confirm_roundtrip(tmp_path, monkeypatch):
 	assert confirm_payload["data"]["state"] == "submitted"
 	assert confirm_payload["data"]["jobId"] == "job-123"
 	assert len(platform.save_calls) == 1
+
+def test_longdao_part_time_draft_returns_review_snapshot_contract(tmp_path):
+	workflow, _platform, _auth, _clock = make_workflow(tmp_path)
+	content = base_content("part_time")
+	content.update({
+		"salaryMin": 50,
+		"salaryMax": 80,
+		"experience": "any",
+		"employmentType": "part_time",
+		"phoneExchangeAssistant": "disabled",
+		"details": {
+			"kind": "part_time",
+			"settlement": "月结",
+			"salaryUnit": "元/时",
+			"deadline": "2027-01-31",
+			"duration": "长期兼职",
+			"startDate": None,
+			"endDate": None,
+			"period": "不限时间",
+			"daysPerWeek": "3-4天",
+			"timeMode": "不限时间",
+			"shifts": [],
+			"startTime": None,
+			"endTime": None,
+		},
+	})
+	# longdao-zp translates its UI field name before invoking the CLI.
+	content["details"]["workPeriod"] = content["details"].pop("period")
+	result = workflow.prepare(str(uuid.uuid4()), content)
+	assert result["state"] == "awaiting_confirmation"
+	snapshot = result["snapshot"]
+	assert snapshot["title"] == content["title"]
+	assert snapshot["salaryUnit"] == "元/时"
+	assert snapshot["addressLabel"] == "深圳总部"
+	assert snapshot["positionCategory"]
+	assert snapshot["hasRelationIdJson"] is True
+	assert snapshot["phoneAssistantStatus"] == 0
+	assert snapshot["details"]["workPeriod"] == "不限时间"
