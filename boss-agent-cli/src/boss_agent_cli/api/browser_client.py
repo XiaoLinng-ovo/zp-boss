@@ -543,6 +543,19 @@ class BrowserSession:
 			return
 
 		policy = self._policy
+		# Never connect to a shared desktop browser here. When the caller owns the
+		# connection, bring up exactly one headless Chrome with a loopback debugging
+		# endpoint. It remains the sole session for both login and later requests.
+		if policy.name == "existing-browser" and policy.allow_browser_launch and getattr(self, "_cdp_url", None) and policy.channels:
+			self._ensure_playwright()
+			already = getattr(self, "_owned_login_page", None)
+			if already == "launched":
+				if self._try_connect(self._cdp_url, explicit=True):
+					self._owned_login_page = self._cdp_url
+					return
+				raise BrowserSourceUnavailable(policy, ("cdp",), "隔离浏览器未就绪")
+			self._launch_exclusive_debug_browser(self._cdp_url)
+			return
 		attempted: list[str] = []
 		try:
 			for channel in policy.channels:
@@ -575,8 +588,25 @@ class BrowserSession:
 			raise RuntimeError(f"browser source {policy.name!r} exhausted without a failure_code")
 		raise BrowserSourceUnavailable(policy, tuple(attempted))
 
+	def _launch_exclusive_debug_browser(self, url: str) -> None:
+		# Use the normal BrowserSession launch args, with an owned port. The
+		# resulting Chrome stays supervised by this driver until close().
+		if getattr(self, "_owned_login_page", None) != url:
+			self._owned_login_page = "launched"
+			self._launching_owned_port = True
+			self._start_headless()
+			self._is_cdp = False
+			assert self._try_connect(url, explicit=True)
+			self._owned_login_page = url
+
 	def _ensure_playwright(self) -> None:
+		import os
 		if self._pw is None:
+			# A per-user browser lives on its own loopback debugging port. Do not
+			# inherit proxy variables that could expose a private browser endpoint
+			# or credentials to a proxy; a configured corporate proxy remains opt-in.
+			if getattr(self, "_policy", None) and self._policy.name in ("auto", "existing-browser") and getattr(self, "_cdp_url", None):
+				os.environ["NO_PROXY"] = (os.environ.get("NO_PROXY", "") + ",127.0.0.1,localhost").strip(",")
 			self._pw = sync_playwright().start()
 
 	def _release_playwright(self) -> None:
@@ -684,6 +714,13 @@ class BrowserSession:
 				# 复用用户现有 context（保留登录态，避免额外浏览器状态）
 				self._context = contexts[0]
 				self._own_context = False  # 非我们创建，close 时不关闭
+				owned_page = next((page for page in self._context.pages if is_zhipin_url(getattr(page, "url", ""))), None) if getattr(self, "_owned_login_page", None) == url else None
+				if owned_page is not None:
+					self._page = owned_page
+					self._own_page = False
+					self._started = True
+					self._is_cdp = True
+					return True
 				if not self._reused_context_matches_stored_account():
 					self._close_browser_quietly()
 					return False
@@ -800,12 +837,24 @@ class BrowserSession:
 		return None
 
 	def _start_headless(self) -> None:
-		"""Fallback: launch headless patchright Chromium."""
-		self._browser = self._pw.chromium.launch(
-			headless=True,
-			proxy=resolve_proxy(),
-			args=list(WEBRTC_LEAK_GUARD_ARGS),
-		)
+		"""Fallback: own browser with an explicit, loopback-only debugging endpoint."""
+		import os
+		import re
+		from pathlib import Path
+		from boss_agent_cli.api.browser_urls import DEFAULT_CDP_URL
+		cdp_url = getattr(self, "_cdp_url", "") or ""
+		owned = bool(re.fullmatch(r"http://127\.0\.0\.1:[1-9]\d{0,3}|http://127\.0\.0\.1:[1-5]\d{4}|http://127\.0\.0\.1:6[0-5]\d{3}", cdp_url))
+		executable = os.environ.get("BOSS_BROWSER_EXECUTABLE", "").strip()
+		if not executable:
+			roots = [os.environ.get(name) for name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+			executable = next((str(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe")
+				for root in roots if root and (Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe").is_file()), "")
+		options = {"headless": True, "proxy": resolve_proxy(), "args": [*WEBRTC_LEAK_GUARD_ARGS]}
+		if owned and getattr(self, "_launching_owned_port", False):
+			options["args"].append(f"--remote-debugging-port={cdp_url.rsplit(':', 1)[1]}")
+		if executable:
+			options["executable_path"] = executable
+		self._browser = self._pw.chromium.launch(**options)
 		self._context = self._browser.new_context(
 			user_agent=self._user_agent,
 			viewport={"width": 1280, "height": 800},
@@ -821,8 +870,12 @@ class BrowserSession:
 				for name, value in self._cookies.items()
 			]
 		)
+		self._launching_owned_port = False
 		self._page = self._context.new_page()
-		self._navigate_home(channel="headless")
+		if owned and getattr(self, "_owned_login_page", None) == cdp_url:
+			self._page.goto("https://www.zhipin.com/web/user/", wait_until="domcontentloaded", timeout=15000)
+		else:
+			self._navigate_home(channel="headless")
 		try:
 			self._page.wait_for_load_state("networkidle", timeout=_HEADLESS_NETWORKIDLE_GRACE_MS)
 		except Exception as e:

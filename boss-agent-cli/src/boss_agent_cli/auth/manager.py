@@ -1,7 +1,12 @@
+from contextlib import suppress
+import urllib.request
+import json
+import re
 from pathlib import Path
 from typing import Any
 
 from boss_agent_cli.api.client import PlatformRiskError
+from boss_agent_cli.api.browser_urls import is_zhipin_url
 from boss_agent_cli.api.proxy import ProxyConfigurationError, resolve_proxy
 from boss_agent_cli.api.request_budget import RequestBudgetExceeded
 from boss_agent_cli.api.zhipin_errors import is_platform_success_code, normalize_risk_code
@@ -54,6 +59,10 @@ class AuthManager:
 		self._token: dict[str, Any] | None = None
 		self._logger = logger or Logger()
 		self._unpersisted_risk_lock: Any = None
+		# A browser opened by the caller is held by the controller. During the
+		# same command exit, keep its CDP transport alive without repeating the
+		# platform probe against the same single-use session.
+		self._scoped_cdp_url: str | None = None
 
 	@property
 	def data_dir(self) -> Path:
@@ -72,6 +81,8 @@ class AuthManager:
 					cdp_url=cdp_url, timeout=timeout, platform=self._platform, reuse_existing=reuse_existing
 				)
 			except ReusedSessionStaleError as exc:
+				if self._scoped_cdp_url == cdp_url:
+					raise IncompleteCDPSessionError("隔离浏览器的登录态已失效，需要重新扫码") from exc
 				self._logger.warning(f"{exc}")
 				return login_via_cdp(cdp_url=cdp_url, timeout=timeout, platform=self._platform, reuse_existing=False)
 		except PlatformRiskError as exc:
@@ -233,23 +244,33 @@ class AuthManager:
 		token: dict[str, Any] | None = None
 		reuse_existing = not force_relogin
 
-		if isolated_browser:
-			# Caller owns a fresh per-connection data directory. Keep this path
-			# isolated from shared local browsers and automatic CDP probing.
-			self._check_cdp_login_risk_lock(cdp_url)
+		if isolated_browser and not cdp_url:
 			try:
-				token = login_via_browser(
-					timeout=timeout,
-					platform=self._platform,
-					keep_open_on_risk=keep_open_on_risk,
-				)
+				token = login_via_browser(timeout=timeout, platform=self._platform, keep_open_on_risk=keep_open_on_risk)
 			except PlatformRiskError as error:
 				self._record_cdp_risk_lock(cdp_url, error=error)
 				raise
-			method = "扫码登录"
 			self._store.save(token)
 			self._token = token
-			return {**token, "_method": method}
+			return {**token, "_method": "扫码登录"}
+		if isolated_browser:
+			# Keep the browser the caller launched. Unlike the self-launched
+			# isolated browser, this path hands off an already-open Chrome: do not
+			# launch another browser or close the caller's window when done.
+			self._check_cdp_login_risk_lock(cdp_url)
+			if not cdp_url:
+				raise IncompleteCDPSessionError("隔离浏览器未提供调试地址")
+			self._scoped_cdp_url = cdp_url
+			try:
+				token = login_via_cdp(cdp_url=cdp_url, timeout=timeout, platform=self._platform, reuse_existing=True)
+			except PlatformRiskError as error:
+				self._record_cdp_risk_lock(cdp_url, error=error)
+				raise
+			finally:
+				self._scoped_cdp_url = None
+			self._store.save(token)
+			self._token = token
+			return {**token, "_method": "扫码登录"}
 
 		if force_cdp:
 			# --cdp 强制模式：跳过 Cookie，CDP 不可用直接抛异常
@@ -360,8 +381,6 @@ class AuthManager:
 	def _has_primary_cookie(self, token: dict[str, Any]) -> bool:
 		cookies = token.get("cookies")
 		primary_cookie = "wt2"
-		return isinstance(cookies, dict) and bool(cookies.get(primary_cookie))
-
 	def _verify_cookie(self, token: dict[str, Any]) -> bool:
 		"""验证 Cookie 是否有效。"""
 		self._check_cdp_login_risk_lock(None)

@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from contextlib import suppress
 import logging
@@ -690,7 +691,15 @@ def login_via_cdp(
 	home_url = config["home_url"]
 	cookie_domain = config["cookie_domain"]
 	success_cookie = config["success_cookie"]
-	ws_url = probe_cdp(cdp_url)
+	if not cdp_url:
+		ws_url = probe_cdp(cdp_url)
+	else:
+		import json as _json
+		import urllib.request
+		with urllib.request.urlopen(cdp_url.rstrip("/") + "/json/version", timeout=_CDP_PROBE_TIMEOUT) as response:
+			ws_url = _json.loads(response.read().decode("utf-8")).get("webSocketDebuggerUrl", "")
+		if not ws_url:
+			raise ConnectionError("隔离 Chrome 未就绪")
 	if not ws_url:
 		raise ConnectionError(
 			"CDP 不可用：请先以 --remote-debugging-port=9222 启动带调试端口的 Chrome，"
@@ -717,24 +726,32 @@ def login_via_cdp(
 			pw.stop()
 		raise
 	try:
-		if reuse_existing:
-			logged_in_ctx, ctx_index, ctx_account_fp = _find_logged_in_context(
-				all_contexts,
-				cookie_domain=cookie_domain,
-				success_cookie=success_cookie,
-			)
+		owned = bool(cdp_url)
+		owned_page = (list(browser.contexts[0].pages)[0]
+			if owned and browser.contexts and list(browser.contexts[0].pages) else None)
+		if owned and owned_page is not None and not is_zhipin_url(getattr(owned_page, "url", "")):
+			owned_page = None
+		if owned and browser.contexts:
+			logged_in_ctx = browser.contexts[0] if owned_page is not None else None
+			ctx_index, ctx_account_fp = 0, ""
 		else:
-			logged_in_ctx, ctx_index, ctx_account_fp = None, -1, ""
+			logged_in_ctx, ctx_index, ctx_account_fp = _find_logged_in_context(
+				all_contexts, cookie_domain=cookie_domain, success_cookie=success_cookie,
+			)
 		already_logged_in = logged_in_ctx is not None
 		ctx = logged_in_ctx or (browser.contexts[0] if browser.contexts else browser.new_context())
+		if owned and not owned_page:
+			raise IncompleteCDPSessionError("隔离登录页尚未就绪")
 		if not reuse_existing:
 			# 强制重登：清掉当前 context 内目标平台域的 cookie。不清的话登录页会因残留
 			# 登录态直接跳回首页，轮询立刻命中旧 wt2，--force 形同虚设。
 			_clear_platform_cookies(ctx, cookie_domain=cookie_domain)
 			print(f"[boss] --force：跳过复用，已清除当前 context 的 {cookie_domain} 登录态，改为重新登录", file=sys.stderr)
-		page = _find_zhipin_page(ctx.pages) if already_logged_in and platform == "zhipin" else None
-		created_page = page is None
-		if page is None:
+		page = owned_page if owned else (_find_zhipin_page(ctx.pages) if already_logged_in and platform == "zhipin" else None)
+		created_page = False if owned else page is None
+		# An owned login page is never closed here; another page in the same
+		# private context may still be a blank initial tab left by Chrome.
+		if page is None and not owned:
 			page = ctx.new_page()
 	except Exception:
 		# connect 成功之后、主 try 之前的 context / 页面准备同样要收尾 driver：
@@ -748,6 +765,34 @@ def login_via_cdp(
 	stage = "open_login"
 	try:
 		_raise_if_security_page(page, is_cdp=True)
+		if owned:
+			# The user already scanned in their dedicated Chrome. Do not open a new
+			# page, navigate away, warm a home page or overwrite an issued stoken.
+			# Wait only for the page's scan marker; the actual credential extraction
+			# occurs once the user explicitly confirms.
+			stage = "wait_for_scan"
+			deadline = time.time() + timeout
+			while time.time() < deadline:
+				_raise_if_security_page(page, is_cdp=True)
+				verified = page.evaluate("() => document.documentElement.dataset.bossLoginVerified === 'fresh-session'")
+				if verified is True:
+					cookies = [c["value"] for c in ctx.cookies() if c.get("name") == success_cookie and _is_cookie_domain(c.get("domain", ""), cookie_domain)]
+					if not cookies:
+						raise IncompleteCDPSessionError("未取得 BOSS 登录凭据")
+					break
+				time.sleep(.4)
+			else:
+				raise TimeoutError(f"CDP 扫码登录超时（{timeout}s）")
+			stage = "read_credentials"
+			cookies = {c["name"]: c["value"] for c in ctx.cookies() if _is_cookie_domain(c.get("domain", ""), cookie_domain)}
+			if not cookies.get(success_cookie):
+				raise IncompleteCDPSessionError("未取得 BOSS 登录凭据")
+			stoken = cookies.get("__zp_stoken__", "") or _extract_stoken(page)
+			if not stoken:
+				raise IncompleteCDPSessionError("未取得 BOSS 页面令牌")
+			user_agent = _safe_user_agent(page)
+			cookies.pop("__zp_stoken__", None)
+			return {"cookies": cookies, "stoken": stoken, "user_agent": user_agent}
 		if already_logged_in:
 			# 多 context 账号歧义：复用的是「第一个带登录态的 context」，选中哪个取决于
 			# browser.contexts 顺序，用户看不到也控制不了。打出 context 序号 + 账号指纹
@@ -764,16 +809,18 @@ def login_via_cdp(
 					file=sys.stderr,
 				)
 		else:
-			print("[boss] 正在 CDP Chrome 中打开登录页...", file=sys.stderr)
-			try:
-				page.goto(
-					login_page_url,
-					wait_until="commit",
-					timeout=_NAV_TIMEOUT_MS,
-				)
-			except Exception:
-				pass
-			_raise_if_security_page(page, is_cdp=True)
+			if not already_logged_in:
+				print("[boss] 正在 CDP Chrome 中打开登录页...", file=sys.stderr)
+			if not owned:
+				try:
+					page.goto(
+						login_page_url,
+						wait_until="commit",
+						timeout=_NAV_TIMEOUT_MS,
+					)
+				except Exception:
+					pass
+				_raise_if_security_page(page, is_cdp=True)
 
 			print(f"[boss] 请在 Chrome 中扫码登录，等待中...（超时 {timeout}s）", file=sys.stderr)
 
@@ -784,7 +831,11 @@ def login_via_cdp(
 				# 裸 ctx.cookies() 让异常传播：轮询中途 CDP target 死掉时立即报真实连接错误，
 				# 而不是被吞成 [] 继续空转到超时，误报成「扫码超时」（与最终读取同一规则）。
 				cookies = [c for c in ctx.cookies() if _is_cookie_domain(c.get("domain", ""), cookie_domain)]
-				if any(c.get("name") == success_cookie and c.get("value") for c in cookies):
+				if owned:
+					verified = page.evaluate("() => document.documentElement.dataset.bossLoginVerified === 'fresh-session'")
+					if verified is True and any(c.get("name") == success_cookie and c.get("value") for c in cookies):
+						break
+				elif any(c.get("name") == success_cookie and c.get("value") for c in cookies):
 					print("[boss] 已识别到扫码确认，正在校验并保存凭证…", file=sys.stderr)
 					break
 				if i > 0 and i % 15 == 0:
@@ -987,7 +1038,7 @@ def _hold_browser_open_on_risk(seconds: int) -> None:
 
 
 def login_via_browser(
-	*, timeout: int = 120, platform: str = "zhipin", keep_open_on_risk: int = 0
+	*, timeout: int = 120, platform: str = "zhipin", keep_open_on_risk: int = 0, cdp_url: str | None = None
 ) -> dict[str, Any]:
 	"""
 	使用 patchright（Playwright 兼容 fork）打开登录页。
@@ -1010,7 +1061,7 @@ def login_via_browser(
 	cookie_domain = config["cookie_domain"]
 	success_cookie = config["success_cookie"]
 	with sync_playwright() as p:
-		browser = p.chromium.launch(
+		browser = None if cdp_url else p.chromium.launch(
 				headless=False,
 				proxy=resolve_proxy(),
 				args=list(WEBRTC_LEAK_GUARD_ARGS),
@@ -1018,18 +1069,37 @@ def login_via_browser(
 		stage = "open_login"
 		page: Any = None
 		try:
-			context = browser.new_context(
-				viewport={"width": 1280, "height": 800},
-				locale="zh-CN",
-				timezone_id="Asia/Shanghai",
-			)
-			page = context.new_page()
-
-			try:
-				page.goto(login_page_url, wait_until="domcontentloaded", timeout=_NAV_TIMEOUT_MS)
-			except Exception:
-				_raise_if_security_page(page)
-				raise
+			if cdp_url:
+				# A private, authenticated debugging endpoint belongs to this login
+				# only; keep the page the user opened and never navigate their browser.
+				with urllib.request.urlopen(cdp_url.rstrip("/") + "/json/version", timeout=_CDP_PROBE_TIMEOUT) as response:
+					ws_url = json.loads(response.read().decode("utf-8")).get("webSocketDebuggerUrl", "")
+				if not ws_url:
+					raise IncompleteCDPSessionError("隔离 Chrome 未就绪")
+				owned_browser = p.chromium.connect_over_cdp(ws_url)
+				if not owned_browser.contexts:
+					raise IncompleteCDPSessionError("隔离登录页尚未就绪")
+				context = owned_browser.contexts[0]
+				page = next((item for item in context.pages if is_zhipin_url(item.url)), None)
+				if page is None:
+					raise IncompleteCDPSessionError("隔离登录页尚未就绪")
+				page_ready = False
+				from contextlib import suppress
+				with suppress(Exception):
+					context.set_default_timeout(1000)
+					page.wait_for_load_state("domcontentloaded", timeout=5000)
+			else:
+				context = browser.new_context(
+					viewport={"width": 1280, "height": 800},
+					locale="zh-CN",
+					timezone_id="Asia/Shanghai",
+				)
+				page = context.new_page()
+				try:
+					page.goto(login_page_url, wait_until="domcontentloaded", timeout=_NAV_TIMEOUT_MS)
+				except Exception:
+					_raise_if_security_page(page)
+					raise
 			_raise_if_security_page(page)
 			print("已打开 BOSS 直聘登录页。", file=sys.stderr)
 			print(f"请扫码或手机号登录（超时 {timeout} 秒）...", file=sys.stderr)
@@ -1078,6 +1148,7 @@ def login_via_browser(
 					login_detected = True
 
 			page.on("response", _on_response)
+			fresh_page = bool(cdp_url)
 
 			stage = "wait_for_scan"
 			deadline = time.time() + timeout
@@ -1101,11 +1172,17 @@ def login_via_browser(
 				raise response_risk
 			if not login_detected:
 				raise TimeoutError(f"扫码登录超时（{timeout}秒）")
+			if fresh_page:
+				page.wait_for_timeout(_NAV_TIMEOUT_MS)
+				try:
+					page.evaluate("() => { document.documentElement.dataset.bossLoginVerified = 'fresh-session'; }")
+				except Exception:
+					raise TimeoutError("登录页面已关闭或无法确认扫码结果") from None
 
 			_raise_if_security_page(page)
 			print("[boss] 已识别到扫码确认，正在校验并保存凭证…", file=sys.stderr)
 			stage = "post_scan_wait"
-			time.sleep(_POST_LOGIN_WAIT)
+			time.sleep(.8 if cdp_url else _POST_LOGIN_WAIT)
 			if response_risk is not None:
 				raise response_risk
 			_raise_if_security_page(page)
@@ -1122,7 +1199,7 @@ def login_via_browser(
 
 			# 跳转主站提取完整 cookies 和 stoken
 			stage = "warm_home"
-			home_loaded = _warm_home_for_runtime(page, home_url, stage="登录后回到首页")
+			home_loaded = True if cdp_url else _warm_home_for_runtime(page, home_url, stage="登录后回到首页")
 			if response_risk is not None:
 				raise response_risk
 
@@ -1136,11 +1213,11 @@ def login_via_browser(
 			# 否则空凭证会被保存并在 CLI 里报「登录成功（扫码登录）」。
 			if not cookies.get(success_cookie):
 				raise RuntimeError(f"登录态校验失败：最终读取未拿到主 cookie（{success_cookie}），凭证不落盘")
+			if not isinstance(page_ready, bool):
+				page_ready = True
 			if platform == "zhipin":
-				# 首页成功加载才对其 evaluate 提取 stoken；否则回退到 cookie jar，
-				# 避免页面卡在导航中导致 page.evaluate 永久挂起。提取本身也是
-				# evaluate：失败时按 refresh_stoken 口径回退 cookie jar（Issue #2304）。
-				stoken = (_extract_stoken(page) if home_loaded else "") or cookies.get("__zp_stoken__", "")
+				# Use the token already bound to this scanned page, not another tab's copy.
+				stoken = cookies.get("__zp_stoken__", "") or _extract_stoken(page)
 			else:
 				stoken = ""
 			# stoken 提取的 evaluate 会让页面继续处理排队响应，监听器可能刚刚锁存
@@ -1157,8 +1234,12 @@ def login_via_browser(
 			raise
 		finally:
 			with suppress(Exception):
-				browser.close()
+				if not cdp_url:
+					browser.close()
 
+	if fresh_page:
+		with suppress(Exception):
+			page.evaluate("() => { document.documentElement.dataset.bossLoginVerified = 'fresh-session'; }")
 	return {
 		"cookies": cookies,
 		"stoken": stoken,
